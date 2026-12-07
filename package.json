@@ -1,0 +1,26 @@
+{
+  "name": "agent-native-platform",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI 에이전트가 정식으로 예약·쇼핑·주문할 수 있는 AI 전용 커머스 플랫폼 (MVP)",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/server.js",
+    "dev": "node --disable-warning=ExperimentalWarning --watch src/server.js",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\"",
+    "demo": "node --disable-warning=ExperimentalWarning examples/agent-demo.js"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "hono": "^4.13.23",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0"
+  }
+}

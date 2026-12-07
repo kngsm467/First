@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>가맹점 대시보드 · Agent-Native Commerce</title>
+<style>
+  :root { --fg:#1b1d21; --muted:#5f6670; --line:#e3e6ea; --accent:#1f5eff; --bg:#fafbfc; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.55 system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; color:var(--fg); background:var(--bg); }
+  main { max-width: 1040px; margin: 0 auto; padding: 28px 18px 80px; }
+  h1 { font-size: 22px; margin: 0; }
+  h2 { font-size: 16px; margin: 28px 0 10px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .login { display:flex; gap: 8px; margin: 16px 0; }
+  input { flex:1; font: inherit; padding: 9px 11px; border:1px solid var(--line); border-radius: 8px; }
+  button { font: inherit; padding: 8px 14px; border-radius: 8px; border:1px solid var(--line); background:#fff; cursor:pointer; min-height: 40px; }
+  button.primary { background: var(--accent); color:#fff; border-color: var(--accent); }
+  .kpis { display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+  .kpi .v { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  table { width:100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align:left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; font-size: 13px; }
+  td.num, th.num { text-align: right; }
+  .wrap { overflow-x: auto; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>가맹점 대시보드</h1>
+  <p class="muted">AI 에이전트가 받아 온 예약·주문과 에이전트별 매출을 확인합니다. 전화 응대 없이 들어온 거래입니다.</p>
+  <div class="login">
+    <input id="token" autocomplete="off" placeholder="가맹점 토큰 (mt_...)" aria-label="가맹점 토큰">
+    <button class="primary" id="loadBtn">불러오기</button>
+  </div>
+  <p id="err" role="alert"></p>
+
+  <div id="body" hidden>
+    <h2 id="mname"></h2>
+    <div class="kpis">
+      <div class="card kpi"><div class="muted">AI 경유 매출</div><div class="v" id="gross"></div></div>
+      <div class="card kpi"><div class="muted">거래 건수</div><div class="v" id="txc"></div></div>
+      <div class="card kpi"><div class="muted">플랫폼 수수료</div><div class="v" id="fees"></div></div>
+    </div>
+
+    <h2>예약</h2>
+    <div class="card wrap"><table><thead><tr><th>시각</th><th class="num">인원</th><th class="num">보증금</th><th>상태</th><th>에이전트</th><th></th></tr></thead><tbody id="rsv"></tbody></table></div>
+
+    <h2>주문</h2>
+    <div class="card wrap"><table><thead><tr><th>접수</th><th>내용</th><th>방식</th><th class="num">합계</th><th>상태</th><th></th></tr></thead><tbody id="ord"></tbody></table></div>
+
+    <h2>에이전트별 거래</h2>
+    <div class="card wrap"><table><thead><tr><th>에이전트</th><th>운영사</th><th class="num">건수</th><th class="num">매출</th></tr></thead><tbody id="agents"></tbody></table></div>
+  </div>
+</main>
+<script>
+  const $ = (s) => document.querySelector(s);
+  const won = (n) => Number(n).toLocaleString('ko-KR') + '원';
+  // 모든 시각을 한국 시간(KST)으로 표시
+  const dt = (s) => s ? new Date(s).toLocaleString('sv-SE', { timeZone: 'Asia/Seoul', hour12: false }).slice(0, 16) : '';
+  const ST = { awaiting_user: '고객 확인 대기', confirmed: '확정', cancelled: '취소', paid: '결제완료', accepted: '접수', fulfilled: '완료' };
+  const FUL = { shipping: '택배', pickup: '포장', delivery: '배달' };
+  $('#token').value = localStorage.getItem('merchant_token') || '';
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, { ...opts, headers: { authorization: 'Bearer ' + $('#token').value.trim() } });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error?.message || '요청 실패');
+    return body;
+  }
+  const td = (text, cls) => Object.assign(document.createElement('td'), { textContent: text, className: cls || '' });
+  function actionCell(label, path) {
+    const cell = document.createElement('td');
+    if (!label) return cell;
+    const b = Object.assign(document.createElement('button'), { textContent: label });
+    b.onclick = async () => { b.disabled = true; try { await api(path, { method: 'POST' }); await load(); } catch (e) { alert(e.message); b.disabled = false; } };
+    cell.append(b); return cell;
+  }
+
+  async function load() {
+    $('#err').textContent = '';
+    try {
+      localStorage.setItem('merchant_token', $('#token').value.trim());
+      const [ov, rs, os] = await Promise.all([api('/v1/merchant/overview'), api('/v1/merchant/reservations'), api('/v1/merchant/orders')]);
+      $('#body').hidden = false;
+      $('#mname').textContent = ov.merchant.name;
+      $('#gross').textContent = won(ov.totals.gross_sales);
+      $('#txc').textContent = ov.totals.transactions + '건';
+      $('#fees').textContent = won(ov.totals.platform_fees);
+      $('#rsv').replaceChildren(...rs.reservations.map((r) => {
+        const tr = document.createElement('tr');
+        tr.append(td(dt(r.start_at)), td(r.party_size, 'num'), td(won(r.deposit), 'num'), td(ST[r.status] || r.status), td(r.agent_id),
+          actionCell(['confirmed', 'awaiting_user'].includes(r.status) ? '취소' : '', `/v1/merchant/reservations/${r.reservation_id}/cancel`));
+        return tr;
+      }));
+      const next = { paid: ['접수', 'accept'], accepted: ['완료', 'fulfill'] };
+      $('#ord').replaceChildren(...os.orders.map((o) => {
+        const tr = document.createElement('tr');
+        const n = next[o.status];
+        tr.append(td(dt(o.created_at)), td(o.lines.map((l) => `${l.name}×${l.quantity}`).join(', ')), td(FUL[o.fulfillment] || o.fulfillment),
+          td(won(o.total), 'num'), td(ST[o.status] || o.status), actionCell(n?.[0], n ? `/v1/merchant/orders/${o.order_id}/${n[1]}` : ''));
+        return tr;
+      }));
+      $('#agents').replaceChildren(...ov.by_agent.map((a) => {
+        const tr = document.createElement('tr');
+        tr.append(td(a.agent_name), td(a.operator), td(a.tx_count, 'num'), td(won(a.gross), 'num'));
+        return tr;
+      }));
+    } catch (e) { $('#err').textContent = e.message; }
+  }
+  $('#loadBtn').onclick = load;
+  if ($('#token').value) load();
+</script>
+</body>
+</html>

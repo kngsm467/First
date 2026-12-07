@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent-Native Commerce</title>
+<style>
+  :root { --fg:#1b1d21; --muted:#5f6670; --line:#e3e6ea; --accent:#1f5eff; --bg:#fafbfc; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.6 system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; color:var(--fg); background:var(--bg); }
+  main { max-width: 860px; margin: 0 auto; padding: 48px 20px 80px; }
+  h1 { font-size: 30px; margin: 0 0 6px; }
+  .lead { color: var(--muted); margin: 0 0 32px; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(240px,1fr)); gap: 14px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius: 12px; padding: 18px; }
+  .card h2 { font-size: 16px; margin: 0 0 6px; }
+  .card p { margin: 0; color: var(--muted); font-size: 14px; }
+  a { color: var(--accent); }
+  code { background:#eef1f5; padding:1px 6px; border-radius:6px; font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Agent-Native Commerce</h1>
+  <p class="lead">AI 에이전트가 사람 대신 예약·쇼핑·주문을 정식으로 처리하는 플랫폼 (MVP)</p>
+  <div class="grid">
+    <div class="card"><h2>AI 에이전트</h2><p>MCP <code>/mcp</code> · REST <a href="/openapi.json">/openapi.json</a> · 안내 <a href="/llms.txt">/llms.txt</a></p></div>
+    <div class="card"><h2>사장님</h2><p><a href="/dashboard">가맹점 대시보드</a>에서 AI가 받은 예약·주문과 에이전트별 매출을 확인</p></div>
+    <div class="card"><h2>사용자</h2><p>에이전트가 보낸 승인 링크(<code>/consent/…</code>)에서 권한과 한도를 정하고 언제든 철회</p></div>
+  </div>
+</main>
+</body>
+</html>
