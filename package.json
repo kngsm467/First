@@ -1,0 +1,13 @@
+{
+  "name": "multi-ai-hub",
+  "version": "1.0.0",
+  "description": "GPT · Claude · Gemini 를 하나의 앱에서 전환/동시 사용하고, 공유 메모리와 AI 간 상호작용(토론·릴레이·대화)을 지원하는 로컬 웹앱",
+  "main": "server.js",
+  "private": true,
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/mock-e2e.js"
+  },
+  "license": "MIT"
+}

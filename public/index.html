@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Multi-AI Hub · GPT · Claude · Gemini</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <aside id="sidebar">
+    <button id="newConv" class="primary">＋ 새 대화</button>
+    <ul id="convList"></ul>
+    <div class="side-bottom">
+      <button id="openMemory">🧠 공유 메모리 <span id="memCount"></span></button>
+      <button id="openSettings">⚙️ 계정 · 설정</button>
+    </div>
+  </aside>
+
+  <main>
+    <header>
+      <button id="toggleSide" title="목록">☰</button>
+      <h1 id="convTitle">새 대화</h1>
+      <div id="keyStatus"></div>
+    </header>
+
+    <section id="chat"></section>
+
+    <form id="composer">
+      <div class="controls">
+        <label>모드
+          <select id="mode">
+            <option value="single">단일 (하나만 선택해 전환)</option>
+            <option value="parallel">동시 (선택한 AI 모두 각자 답변)</option>
+            <option value="debate">토론 (서로 답을 보고 반박·수정)</option>
+            <option value="relay">릴레이 (차례로 이어받아 개선)</option>
+            <option value="discussion">AI끼리 대화 (자유 토의)</option>
+          </select>
+        </label>
+        <div id="providerPick"></div>
+        <label id="roundsWrap">라운드 <input id="rounds" type="number" min="1" max="6" value="2" /></label>
+        <label id="synthWrap"><input id="synthesize" type="checkbox" /> 종합 정리
+          <select id="judge"></select>
+        </label>
+      </div>
+      <div class="input-row">
+        <textarea id="input" rows="3" placeholder="메시지 입력 (Enter 전송 · Shift+Enter 줄바꿈)"></textarea>
+        <button id="sendBtn" class="primary" type="submit">전송</button>
+      </div>
+    </form>
+  </main>
+
+  <!-- 설정 -->
+  <dialog id="settingsDlg">
+    <form method="dialog" id="settingsForm">
+      <h2>계정 연결 · 설정</h2>
+      <p class="hint">각 서비스의 <b>API 키</b>로 연결합니다. 키는 이 컴퓨터의 <code>data/config.json</code>에만 저장됩니다.</p>
+      <div id="providerSettings"></div>
+      <h3>공통</h3>
+      <label>모든 AI 공통 지침 (맞춤 지시)
+        <textarea id="globalInstructions" rows="3" placeholder="예: 항상 한국어로, 결론부터 말해줘"></textarea>
+      </label>
+      <div class="row">
+        <label><input type="checkbox" id="autoMemory" /> 대화에서 기억할 내용 자동 저장</label>
+        <label>메모리 정리 담당 <select id="memoryProvider"></select></label>
+        <label>최대 출력 토큰 <input type="number" id="maxTokens" min="256" step="256" /></label>
+      </div>
+      <menu>
+        <button value="cancel">닫기</button>
+        <button id="saveSettings" class="primary" value="default">저장</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <!-- 메모리 -->
+  <dialog id="memoryDlg">
+    <form method="dialog">
+      <h2>🧠 공유 메모리 <small>— GPT · Claude · Gemini가 모두 함께 참고</small></h2>
+      <div class="row">
+        <input id="memNew" placeholder="새로 기억할 내용 (예: 나는 서울에 산다)" />
+        <button id="memAdd" type="button" class="primary">추가</button>
+      </div>
+      <ul id="memList"></ul>
+      <details>
+        <summary>다른 AI에서 메모리 가져오기</summary>
+        <p class="hint">
+          ChatGPT: 설정 → 개인 맞춤 → 메모리 관리에서 복사 · Claude: 설정의 메모리 내보내기/보기에서 복사 ·
+          Gemini: 저장된 정보(Saved info)에서 복사 — 또는 각 AI에게 “내 메모리에 저장된 걸 전부 목록으로 보여줘”라고 물어 나온 답을 붙여넣으세요.
+        </p>
+        <div class="row">
+          <select id="importSource">
+            <option value="ChatGPT">ChatGPT</option>
+            <option value="Claude">Claude</option>
+            <option value="Gemini">Gemini</option>
+            <option value="기타">기타</option>
+          </select>
+          <label><input type="checkbox" id="importAI" checked /> AI로 정리해서 가져오기</label>
+        </div>
+        <textarea id="importText" rows="6" placeholder="여기에 붙여넣기"></textarea>
+        <button id="importBtn" type="button">가져오기</button>
+        <button id="exportBtn" type="button">메모리 내보내기(JSON)</button>
+      </details>
+      <menu><button value="cancel">닫기</button></menu>
+    </form>
+  </dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>
