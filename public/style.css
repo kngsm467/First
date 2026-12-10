@@ -21,6 +21,9 @@ button, select, input, textarea { font: inherit; color: inherit; }
 button { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
 button:hover { border-color: var(--accent); }
 button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+button.stop { background: var(--err); border-color: var(--err); color: #fff; }
+.trunc { color: var(--err); font-size: 13px; margin: 8px 0 0; }
+.card .body a { color: var(--accent); }
 button:disabled { opacity: .5; cursor: default; }
 input, select, textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
 
@@ -56,7 +59,8 @@ header h1 { font-size: 16px; margin: 0; flex: 1; overflow: hidden; text-overflow
 .card.error { --c: var(--err); color: var(--err); }
 .card-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); margin-bottom: 6px; gap: 8px; }
 .card-head b { color: var(--c); font-size: 13px; }
-.card-head button { font-size: 11px; padding: 2px 8px; }
+.card-head button { font-size: 11px; padding: 2px 8px; white-space: nowrap; flex-shrink: 0; }
+.card-head span { text-align: right; }
 .card .body { line-height: 1.6; overflow-wrap: anywhere; }
 .card .body pre { background: var(--bg); padding: 10px; border-radius: 6px; overflow-x: auto; }
 .card .body code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; }

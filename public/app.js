@@ -4,7 +4,7 @@ const PROVIDERS = ['openai', 'anthropic', 'gemini'];
 const COLORS = { openai: 'var(--openai)', anthropic: 'var(--anthropic)', gemini: 'var(--gemini)' };
 const MODE_NAMES = { single: '단일', parallel: '동시', debate: '토론', relay: '릴레이', discussion: 'AI끼리 대화' };
 
-const state = { config: null, labels: {}, convId: null, sending: false, selected: new Set(['anthropic']) };
+const state = { config: null, labels: {}, convId: null, sending: false, abort: null, selected: new Set(['anthropic']) };
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -28,6 +28,7 @@ function md(src) {
   s = s
     .replace(/`([^`\n]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
     .replace(/^#{1,6} (.+)$/gm, '<b>$1</b>')
     .replace(/^\s*[-*] (.+)$/gm, '• $1')
     .replace(/\n/g, '<br>');
@@ -180,32 +181,43 @@ function card(m) {
   const c = document.createElement('div');
   c.className = `card ${m.provider} ${m.kind || ''}`;
   const name = state.labels[m.provider] + (m.kind === 'synthesis' ? ' · 종합' : '');
-  const meta = [m.model, m.ms ? `${(m.ms / 1000).toFixed(1)}초` : ''].filter(Boolean).join(' · ');
+  const tok = m.usage && (m.usage.input || m.usage.output) ? `토큰 ${fmt(m.usage.input)}→${fmt(m.usage.output)}` : '';
+  const meta = [m.model, m.ms ? `${(m.ms / 1000).toFixed(1)}초` : '', tok].filter(Boolean).join(' · ');
   c.innerHTML = `<div class="card-head"><b>${esc(name)}</b><span>${esc(meta)}</span>${m.kind === 'pending' ? '' : '<button type="button">복사</button>'}</div><div class="body"></div>`;
-  c.querySelector('.body').innerHTML = m.kind === 'error' ? `⚠ ${esc(m.content)}` : md(m.content);
+  c.querySelector('.body').innerHTML =
+    (m.kind === 'error' ? `⚠ ${esc(m.content)}` : md(m.content)) +
+    (m.truncated ? '<p class="trunc">⚠ 출력 한도에 걸려 답변이 중간에 잘렸습니다. 설정에서 "최대 출력 토큰"을 늘려 주세요.</p>' : '');
   const btn = c.querySelector('button');
   if (btn) btn.onclick = () => navigator.clipboard.writeText(m.content).then(() => (btn.textContent = '복사됨'));
   return c;
 }
 
+const fmt = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n ?? '?'));
 const scrollDown = () => ($('#chat').scrollTop = $('#chat').scrollHeight);
 
 // ---------- 전송 (NDJSON 스트림 수신) ----------
 async function send(e) {
   e?.preventDefault();
+  if (state.sending) {
+    state.abort?.abort();
+    return;
+  }
   const message = $('#input').value.trim();
-  if (!message || state.sending) return;
+  if (!message) return;
   const mode = $('#mode').value;
   const providers = PROVIDERS.filter((p) => state.selected.has(p));
   const missing = providers.filter((p) => !state.config.providers[p].hasKey);
   if (missing.length && !confirm(`${missing.map((p) => state.labels[p]).join(', ')} API 키가 없습니다. 그래도 보낼까요? (해당 AI는 오류로 표시)`)) return;
 
   state.sending = true;
-  $('#sendBtn').disabled = true;
+  state.abort = new AbortController();
+  $('#sendBtn').textContent = '중지';
+  $('#sendBtn').classList.add('stop');
   $('#input').value = '';
   let view = null;
   try {
     const res = await fetch('/api/chat', {
+      signal: state.abort.signal,
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -235,7 +247,11 @@ async function send(e) {
         if (ev.type === 'conversation') {
           state.convId = ev.id;
           $('#convTitle').textContent = ev.title;
-        } else if (ev.type === 'turn') view = addTurn(ev.turn);
+        } else if (ev.type === 'turn') {
+          view = addTurn(ev.turn);
+          $('#convTitle').textContent = ev.title;
+          loadConvList();
+        }
         else if (ev.type === 'pending') view?.pending(ev.provider, ev.round, ev.kind);
         else if (ev.type === 'message') view?.put(ev.message);
         else if (ev.type === 'memory') {
@@ -243,16 +259,25 @@ async function send(e) {
           refreshMemCount();
         } else if (ev.type === 'memory_error') view?.note(`🧠 메모리 자동 저장 실패: ${ev.error}`);
         else if (ev.type === 'error') (view || addTurn({ userMessage: message, mode, providers, rounds: 1 })).note(`⚠ ${ev.error}`);
+        else if (ev.type === 'cancelled') view?.note('⏹ 중지했습니다. 받은 답변까지만 저장됩니다.');
         else if (ev.type === 'done') $('#convTitle').textContent = ev.title;
         scrollDown();
       }
     }
   } catch (err) {
-    alert(err.message);
-    $('#input').value = message;
+    if (err.name === 'AbortError') {
+      view?.el.querySelectorAll('.card.pending').forEach((c) => c.remove());
+      view?.note('⏹ 중지했습니다. 진행 중이던 AI 호출은 취소되고, 받은 답변까지만 저장됩니다.');
+      setTimeout(loadConvList, 600); // 서버가 중지된 턴을 저장한 뒤 목록 갱신
+    } else {
+      alert(err.message);
+      if (!view) $('#input').value = message;
+    }
   } finally {
     state.sending = false;
-    $('#sendBtn').disabled = false;
+    state.abort = null;
+    $('#sendBtn').textContent = '전송';
+    $('#sendBtn').classList.remove('stop');
     loadConvList();
   }
 }
@@ -320,7 +345,7 @@ function renderSettings() {
   }
   $('#globalInstructions').value = state.config.globalInstructions || '';
   $('#autoMemory').checked = !!state.config.autoMemory;
-  $('#maxTokens').value = state.config.maxTokens || 4096;
+  $('#maxTokens').value = state.config.maxTokens || 16000;
   $('#memoryProvider').innerHTML = PROVIDERS.map((p) => `<option value="${p}">${state.labels[p]}</option>`).join('');
   $('#memoryProvider').value = state.config.memoryProvider || 'anthropic';
 }
@@ -342,7 +367,7 @@ async function saveSettings(rerender = true) {
       globalInstructions: $('#globalInstructions').value,
       autoMemory: $('#autoMemory').checked,
       memoryProvider: $('#memoryProvider').value,
-      maxTokens: Number($('#maxTokens').value) || 4096,
+      maxTokens: Number($('#maxTokens').value) || 16000,
     },
   });
   for (const d of document.querySelectorAll('.prov-box .k')) d.value = '';
@@ -391,7 +416,11 @@ async function renderMemory() {
 // ---------- 이벤트 연결 ----------
 $('#composer').addEventListener('submit', send);
 $('#input').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) send(e);
+  // 응답 생성 중 Enter는 중지가 아니라 무시 (중지는 버튼으로만)
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    if (!state.sending) send(e);
+  }
 });
 $('#mode').onchange = syncModeUI;
 $('#newConv').onclick = newConv;

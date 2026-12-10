@@ -12,6 +12,22 @@ const PUBLIC = path.join(__dirname, 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 
 const busy = new Set(); // 대화별 동시 실행 방지
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+const isLoopbackBind = LOOPBACK.has(HOST);
+
+// 다른 웹사이트가 내 브라우저를 통해 이 서버를 몰래 호출하는 것(CSRF · DNS 리바인딩)을 차단.
+// 막지 않으면 악성 페이지가 API 주소를 바꿔 키를 빼가거나 내 요금으로 호출할 수 있다.
+function guard(req) {
+  const host = req.headers.host || '';
+  const hostname = host.replace(/:\d+$/, '');
+  if (isLoopbackBind && !LOOPBACK.has(hostname)) return '허용되지 않은 Host 입니다.';
+  const origin = req.headers.origin;
+  if (origin && origin !== `http://${host}` && origin !== `https://${host}`) return '다른 사이트에서 온 요청은 허용되지 않습니다.';
+  if (req.headers['sec-fetch-site'] === 'cross-site') return '다른 사이트에서 온 요청은 허용되지 않습니다.';
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && !(req.headers['content-type'] || '').startsWith('application/json'))
+    return 'Content-Type 은 application/json 이어야 합니다.';
+  return null;
+}
 
 function send(res, status, data) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
@@ -76,7 +92,8 @@ route('POST', '/api/test/(\\w+)', async ({ params }) => {
   const p = params[0];
   const cfg = store.getConfig().providers[p];
   if (!cfg?.apiKey) throw Object.assign(new Error('API 키가 없습니다.'), { status: 400 });
-  const text = await getAdapter(p).chat(cfg, { system: 'Reply briefly.', messages: [{ role: 'user', content: 'Say "OK".' }], maxTokens: 64 });
+  // 추론형 모델은 생각 토큰도 한도에 포함되므로 넉넉하게 잡음
+  const { text } = await getAdapter(p).chat(cfg, { system: 'Reply briefly.', messages: [{ role: 'user', content: 'Say "OK".' }], maxTokens: 2048 });
   return { ok: true, reply: text };
 });
 
@@ -118,8 +135,15 @@ async function chat(req, res) {
   const conv = (body.conversationId && store.getConversation(body.conversationId)) || store.createConversation();
   if (busy.has(conv.id)) return send(res, 409, { error: '이 대화는 아직 응답을 생성 중입니다.' });
   busy.add(conv.id);
+  // 브라우저에서 "중지"를 누르거나 창을 닫으면 진행 중인 AI 호출을 모두 취소 (불필요한 요금 방지)
+  const ctrl = new AbortController();
+  res.on('close', () => {
+    if (!res.writableFinished) ctrl.abort(new Error('client closed'));
+  });
   res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-cache' });
-  const emit = (ev) => res.write(`${JSON.stringify(ev)}\n`);
+  const emit = (ev) => {
+    if (!res.writableEnded && !res.destroyed) res.write(`${JSON.stringify(ev)}\n`);
+  };
   emit({ type: 'conversation', id: conv.id, title: conv.title });
   try {
     await runTurn(
@@ -131,6 +155,7 @@ async function chat(req, res) {
         rounds: body.rounds,
         synthesize: Boolean(body.synthesize),
         judge: body.judge,
+        signal: ctrl.signal,
       },
       emit,
     );
@@ -147,6 +172,8 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   try {
     if (!url.pathname.startsWith('/api/')) return serveStatic(req, res);
+    const denied = guard(req);
+    if (denied) return send(res, 403, { error: denied });
     if (req.method === 'POST' && url.pathname === '/api/chat') return await chat(req, res);
     for (const r of routes) {
       const m = r.method === req.method && url.pathname.match(r.re);

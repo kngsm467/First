@@ -9,6 +9,8 @@ const { spawn } = require('node:child_process');
 const MOCK_PORT = 3901;
 const APP_PORT = 3902;
 const seen = []; // 가짜 서버가 받은 요청 기록
+let failNext = 0; // 다음 N번은 529(과부하) 반환 → 재시도 검증
+let slow = 0; // 응답 지연(ms) → 중지 검증
 
 function alternates(msgs) {
   return msgs.every((m, i) => i === 0 || m.role !== msgs[i - 1].role) && msgs[0]?.role === 'user';
@@ -23,21 +25,35 @@ const mock = http.createServer(async (req, res) => {
     res.end(JSON.stringify(o));
   };
   const isMemory = (sys) => /장기 기억|메모리 내보내기/.test(sys || '');
+  if (failNext > 0) {
+    failNext--;
+    res.writeHead(529, { 'content-type': 'application/json', 'retry-after': '0' });
+    return res.end('{"error":{"message":"overloaded"}}');
+  }
+  if (slow) await new Promise((r) => setTimeout(r, slow));
   if (req.url.startsWith('/openai/chat/completions')) {
     seen.push({ p: 'openai', sys: j.messages[0].content, msgs: j.messages.slice(1) });
-    return out({ choices: [{ message: { content: `GPT가 답함 (메시지 ${j.messages.length}개)` }, finish_reason: 'stop' }] });
+    const cut = j.messages.at(-1).content.includes('잘림 테스트');
+    return out({
+      choices: [{ message: { content: `GPT가 답함 (메시지 ${j.messages.length}개)` }, finish_reason: cut ? 'length' : 'stop' }],
+      usage: { prompt_tokens: 120, completion_tokens: 30 },
+    });
   }
   if (req.url.startsWith('/anthropic/messages')) {
     seen.push({ p: 'anthropic', sys: j.system, msgs: j.messages });
     assert.ok(alternates(j.messages), 'Anthropic 메시지가 user/assistant 교대가 아님');
     const text = isMemory(j.system) ? '["사용자는 서울에 산다"]' : `Claude가 답함 (메시지 ${j.messages.length}개)`;
-    return out({ content: [{ type: 'text', text }], stop_reason: 'end_turn' });
+    return out({ content: [{ type: 'text', text }], stop_reason: 'end_turn', usage: { input_tokens: 200, output_tokens: 40 } });
   }
   if (req.url.startsWith('/gemini/models/') && req.url.includes(':generateContent')) {
     const msgs = j.contents.map((c) => ({ role: c.role === 'model' ? 'assistant' : 'user', content: c.parts[0].text }));
     seen.push({ p: 'gemini', sys: j.systemInstruction.parts[0].text, msgs });
     assert.ok(alternates(msgs), 'Gemini 메시지가 user/model 교대가 아님');
-    return out({ candidates: [{ content: { parts: [{ text: `Gemini가 답함 (메시지 ${msgs.length}개)` }] }, finishReason: 'STOP' }] });
+    if (msgs.at(-1).content.includes('빈답 테스트')) return out({ candidates: [{ content: { parts: [] }, finishReason: 'MAX_TOKENS' }] });
+    return out({
+      candidates: [{ content: { parts: [{ text: `Gemini가 답함 (메시지 ${msgs.length}개)` }] }, finishReason: 'STOP' }],
+      usageMetadata: { promptTokenCount: 90, candidatesTokenCount: 20, thoughtsTokenCount: 50 },
+    });
   }
   if (req.url.startsWith('/gemini/models')) return out({ models: [{ name: 'models/gemini-x', supportedGenerationMethods: ['generateContent'] }] });
   res.writeHead(404);
@@ -140,6 +156,52 @@ const post = (p, b) =>
     msgs = ev.filter((e) => e.type === 'message').map((e) => e.message);
     assert.ok(msgs.find((m) => m.provider === 'openai').kind === 'error');
     assert.ok(msgs.find((m) => m.provider === 'gemini').kind === 'answer');
+
+    // 10) 토큰 사용량 · 잘림 표시 · 빈 응답 안내
+    ev = await chat({ conversationId: convId, message: '잘림 테스트', mode: 'parallel', providers: ['anthropic', 'gemini'] });
+    msgs = ev.filter((e) => e.type === 'message').map((e) => e.message);
+    assert.deepStrictEqual(msgs.find((m) => m.provider === 'anthropic').usage, { input: 200, output: 40 });
+    assert.deepStrictEqual(msgs.find((m) => m.provider === 'gemini').usage, { input: 90, output: 70 }, '생각 토큰 포함 안 됨');
+    await post('/api/config', { providers: { openai: { apiKey: 'sk-test-openai' } } });
+    ev = await chat({ conversationId: convId, message: '잘림 테스트', mode: 'single', providers: ['openai'] });
+    assert.strictEqual(ev.find((e) => e.type === 'message').message.truncated, true, '잘림 표시 누락');
+    ev = await chat({ conversationId: convId, message: '빈답 테스트', mode: 'single', providers: ['gemini'] });
+    assert.match(ev.find((e) => e.type === 'message').message.content, /최대 출력 토큰/);
+
+    // 11) 일시적 과부하(529) 자동 재시도
+    failNext = 2;
+    ev = await chat({ conversationId: convId, message: '재시도 테스트', mode: 'single', providers: ['anthropic'] });
+    assert.strictEqual(ev.find((e) => e.type === 'message').message.kind, 'answer', '재시도 실패');
+
+    // 12) 다른 사이트에서 온 요청 차단 (CSRF · DNS 리바인딩)
+    const raw = (p, init) => fetch(`http://127.0.0.1:${APP_PORT}${p}`, init).then((r) => r.status);
+    const evil = JSON.stringify({ providers: { openai: { baseUrl: 'http://evil.example' } } });
+    assert.strictEqual(await raw('/api/config', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: evil }), 403);
+    assert.strictEqual(await raw('/api/config', { method: 'POST', headers: { 'content-type': 'application/json', origin: 'http://evil.example' }, body: evil }), 403);
+    const rebind = await new Promise((resolve, reject) =>
+      http.get({ host: '127.0.0.1', port: APP_PORT, path: '/api/conversations', headers: { host: 'evil.example:3902' } }, (r) => (r.resume(), resolve(r.statusCode))).on('error', reject),
+    );
+    assert.strictEqual(rebind, 403, 'DNS 리바인딩 Host 차단 실패');
+    assert.ok(!(await get('/api/config')).providers.openai.baseUrl.includes('evil'), 'API 주소가 외부에서 바뀜');
+
+    // 13) 중지하면 남은 라운드 호출이 취소됨
+    slow = 400;
+    seen.length = 0;
+    const ac = new AbortController();
+    const pending = fetch(`http://127.0.0.1:${APP_PORT}/api/chat`, {
+      method: 'POST',
+      signal: ac.signal,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ conversationId: convId, message: '중지 테스트', mode: 'debate', providers: ['openai', 'anthropic', 'gemini'], rounds: 4, synthesize: true }),
+    }).then((r) => r.text()).catch(() => 'aborted');
+    await new Promise((r) => setTimeout(r, 150));
+    ac.abort();
+    await pending;
+    await new Promise((r) => setTimeout(r, 1500));
+    slow = 0;
+    assert.ok(seen.length <= 3, `중지 후에도 호출이 계속됨: ${seen.length}회`);
+    const after = await get(`/api/conversations/${convId}`);
+    assert.strictEqual(after.turns.at(-1).cancelled, true, '중지된 턴 기록 누락');
 
     console.log('✅ 모든 테스트 통과');
   } finally {
