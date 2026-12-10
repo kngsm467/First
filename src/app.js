@@ -3,13 +3,14 @@ import { Hono } from 'hono';
 import { readFileSync } from 'node:fs';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { ApiError } from './util.js';
-import { authenticateAgent, authenticateMerchant, authenticateUser, registerAgent, registerUser } from './auth.js';
+import { authenticateAgent, authenticateMerchant, authenticateUser, rateLimitSignup, registerAgent, registerUser } from './auth.js';
+import { setWebhook } from './events.js';
 import { runAgentOp } from './ops.js';
 import { buildMcpServer } from './mcp.js';
 import { decideMandate, getMandate, listMandatesForUser, publicMandate, revokeMandate } from './mandates.js';
-import { cancelReservation, confirmReservationByUser, listReservationsForMerchant } from './reservations.js';
+import { cancelReservation, confirmReservationByUser, listReservationsForMerchant, merchantCloseReservation } from './reservations.js';
 import { cancelOrder, confirmOrderByUser, listOrdersForMerchant, merchantUpdateOrder } from './orders.js';
-import { activityForUser, merchantOverview, pendingForUser, registerMerchant, upsertItems } from './merchants.js';
+import { activityForUser, merchantOverview, pendingForUser, registerMerchant, updateMerchantSettings, upsertItems } from './merchants.js';
 import { buildOpenApi } from './openapi.js';
 import { config } from './config.js';
 import { expireStaleHolds } from './holds.js';
@@ -18,7 +19,12 @@ const page = (name) => readFileSync(new URL(`../public/${name}`, import.meta.url
 
 export function buildApp(db) {
   const app = new Hono();
-  const pages = { consent: page('consent.html'), dashboard: page('dashboard.html'), index: page('index.html'), llms: page('llms.txt') };
+  const pages = { consent: page('consent.html'), dashboard: page('dashboard.html'), me: page('me.html'), index: page('index.html'), llms: page('llms.txt') };
+
+  /** 가입 남용 방지용 클라이언트 IP (프록시 뒤라면 TRUST_PROXY=true) */
+  const clientIp = (c) =>
+    (config.trustProxy && c.req.header('x-forwarded-for')?.split(',')[0].trim()) || c.env?.incoming?.socket?.remoteAddress || 'unknown';
+  const signup = (c) => rateLimitSignup(clientIp(c));
 
   app.onError((err, c) => {
     if (err instanceof ApiError) return c.json(err.toJSON(), err.status);
@@ -55,7 +61,17 @@ export function buildApp(db) {
   app.get('/health', (c) => c.json({ ok: true }));
 
   // ── 에이전트 ──
-  app.post('/v1/agents/register', async (c) => c.json(registerAgent(db, parse(await c.req.text())), 201));
+  app.post('/v1/agents/register', async (c) => {
+    signup(c);
+    return c.json(registerAgent(db, parse(await c.req.text())), 201);
+  });
+  app.put('/v1/agents/me/webhook', async (c) => {
+    const text = await bodyText(c);
+    const agent = authenticateAgent(db, c.req.raw, text);
+    return c.json(setWebhook(db, agent, parse(text).url));
+  });
+  app.get('/v1/events', agentRoute('list_events', (c) => ({ after: q(c).after, limit: q(c).limit })));
+  app.get('/v1/availability', agentRoute('search_available_slots', (c) => ({ ...q(c), query: q(c).q })));
   app.get('/v1/agents/me', (c) => {
     const a = authenticateAgent(db, c.req.raw, null);
     return c.json({ agent_id: a.id, name: a.name, operator: a.operator, tier: a.tier, rate_limit_per_min: config.rateLimitPerMin[a.tier] });
@@ -88,7 +104,10 @@ export function buildApp(db) {
 
   // ── 사용자(사람) ──
   const user = (c) => authenticateUser(db, c.req.raw);
-  app.post('/v1/users', async (c) => c.json(registerUser(db, parse(await c.req.text())), 201));
+  app.post('/v1/users', async (c) => {
+    signup(c);
+    return c.json(registerUser(db, parse(await c.req.text())), 201);
+  });
   app.get('/v1/me/mandates', (c) => c.json({ mandates: listMandatesForUser(db, user(c)) }));
   app.get('/v1/me/mandates/:id', (c) => {
     const u = user(c);
@@ -115,7 +134,14 @@ export function buildApp(db) {
 
   // ── 가맹점(사장님) ──
   const merchant = (c) => authenticateMerchant(db, c.req.raw);
-  app.post('/v1/merchants/register', async (c) => c.json(registerMerchant(db, parse(await c.req.text())), 201));
+  app.post('/v1/merchants/register', async (c) => {
+    signup(c);
+    return c.json(registerMerchant(db, parse(await c.req.text())), 201);
+  });
+  app.patch('/v1/merchant/settings', async (c) => {
+    const m = merchant(c);
+    return c.json(updateMerchantSettings(db, m, parse(await c.req.text())));
+  });
   app.put('/v1/merchant/items', async (c) => {
     const m = merchant(c);
     return c.json({ items: upsertItems(db, m, parse(await c.req.text()).items) });
@@ -124,14 +150,12 @@ export function buildApp(db) {
   app.get('/v1/merchant/reservations', (c) => c.json({ reservations: listReservationsForMerchant(db, merchant(c).id, c.req.query('date')) }));
   app.get('/v1/merchant/orders', (c) => c.json({ orders: listOrdersForMerchant(db, merchant(c).id) }));
   app.post('/v1/merchant/orders/:id/:action', (c) => c.json(merchantUpdateOrder(db, merchant(c), c.req.param('id'), c.req.param('action'))));
-  app.post('/v1/merchant/reservations/:id/cancel', (c) => {
-    const m = merchant(c);
-    return c.json(cancelReservation(db, { type: 'merchant', id: m.id }, c.req.param('id'), 'merchant_cancel'));
-  });
+  app.post('/v1/merchant/reservations/:id/:action', (c) => c.json(merchantCloseReservation(db, merchant(c), c.req.param('id'), c.req.param('action'))));
 
   // ── 화면 ──
   app.get('/consent/:id', (c) => c.html(pages.consent));
   app.get('/dashboard', (c) => c.html(pages.dashboard));
+  app.get('/me', (c) => c.html(pages.me));
 
   return app;
 }

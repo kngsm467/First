@@ -7,6 +7,7 @@ export function publicMerchant(m) {
     merchant_id: m.id,
     name: m.name,
     category: m.category,
+    accepting: m.status === 'active', // false = 가게가 AI 주문·예약을 일시 중지함
     description: m.description,
     address: m.address,
     capabilities: parseJson(m.capabilities, []),
@@ -38,14 +39,22 @@ export function publicItem(i) {
     in_stock: i.stock == null ? true : i.stock > 0,
     stock: i.stock,
     attributes: parseJson(i.attributes, {}),
+    active: i.active === 1,
     updated_at: i.updated_at,
   };
 }
 
 export function getMerchantRow(db, id) {
-  const m = db.prepare(`SELECT * FROM merchants WHERE id = ? AND status = 'active'`).get(id);
+  const m = db.prepare(`SELECT * FROM merchants WHERE id = ? AND status IN ('active','paused')`).get(id);
   if (!m) throw new ApiError(404, 'merchant_not_found', `가맹점을 찾을 수 없습니다: ${id}`, 'search_merchants 로 merchant_id 를 확인하세요.');
   return m;
+}
+
+/** 새 예약·주문을 받는 중인지(취소·조회는 일시 중지 중에도 가능) */
+export function assertAccepting(m) {
+  if (m.status !== 'active') {
+    throw new ApiError(409, 'merchant_paused', `${m.name} 이(가) 지금 AI 주문·예약을 잠시 받지 않습니다.`, '다른 가맹점을 찾거나 나중에 다시 시도하세요.');
+  }
 }
 
 const like = (q) => `%${String(q).replace(/[%_]/g, '')}%`;
@@ -145,7 +154,8 @@ export function availability(db, merchantId, date, partySize = 2) {
   const party = Number(partySize);
   if (!Number.isInteger(party) || party < 1) throw new ApiError(400, 'invalid_party_size', 'party_size 는 1 이상의 정수입니다.');
   const hours = cfg.hours[weekdayOf(date)];
-  const base = { merchant_id: m.id, date, party_size: party, timezone: 'Asia/Seoul', deposit_total: (cfg.deposit_per_person ?? 0) * party };
+  const base = { merchant_id: m.id, merchant_name: m.name, date, party_size: party, timezone: 'Asia/Seoul', deposit_total: (cfg.deposit_per_person ?? 0) * party };
+  if (m.status !== 'active') return { ...base, open: false, slots: [], note: '가게가 AI 예약을 일시 중지했습니다.' };
   if (!hours) return { ...base, open: false, slots: [], note: '휴무일입니다.' };
   if (party > cfg.max_party) return { ...base, open: true, slots: [], note: `최대 ${cfg.max_party}명까지 예약 가능합니다.` };
 
@@ -180,4 +190,37 @@ export function assertSlotBookable(db, m, cfg, startAt, party) {
     throw new ApiError(409, 'slot_full', `${iso} 은 자리가 부족합니다(남은 수용량 ${Math.max(remaining, 0)}).`, 'check_availability 로 다른 시간을 고르세요.');
   }
   return iso;
+}
+
+/**
+ * 여러 가게의 빈자리를 한 번에 찾는다. 예: "토요일 19시 전후 4명, 한식"
+ * time 을 주면 ±window_minutes 안의 슬롯만, 가까운 순으로 돌려준다.
+ */
+export function searchAvailableSlots(db, { date, time, party_size = 2, window_minutes = 60, category, query, limit = 10 }) {
+  assertDate(date);
+  if (time != null && !/^\d{2}:\d{2}$/.test(time)) throw new ApiError(400, 'invalid_time', 'time 은 HH:MM(KST) 형식입니다.');
+  const merchants = searchMerchants(db, { q: query, category, capability: 'reservation', limit: 100 });
+  const target = time ? toMinutes(time) : null;
+  const win = Math.min(Math.max(Number(window_minutes) || 60, 0), 720);
+  const results = [];
+  for (const pm of merchants) {
+    const av = availability(db, pm.merchant_id, date, party_size);
+    let slots = av.slots.filter((s) => s.bookable);
+    if (target != null) {
+      slots = slots
+        .map((s) => ({ ...s, diff: Math.abs(toMinutes(s.time) - target) }))
+        .filter((s) => s.diff <= win)
+        .sort((a, b) => a.diff - b.diff)
+        .map(({ diff, ...s }) => s);
+    }
+    if (slots.length) {
+      results.push({
+        merchant_id: pm.merchant_id, name: pm.name, category: pm.category, address: pm.address,
+        deposit_total: av.deposit_total, free_cancel_hours: pm.policies?.reservation?.free_cancel_hours ?? null,
+        slots: slots.slice(0, 6),
+      });
+    }
+  }
+  if (target != null) results.sort((a, b) => Math.abs(toMinutes(a.slots[0].time) - target) - Math.abs(toMinutes(b.slots[0].time) - target));
+  return { date, time: time ?? null, party_size: Number(party_size), timezone: 'Asia/Seoul', results: results.slice(0, Math.min(Number(limit) || 10, 50)) };
 }

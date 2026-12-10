@@ -3,7 +3,7 @@ import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { client, nextOpenDate, startServer } from './helpers.js';
+import { cafePickupAt, client, nextOpenDate, startServer } from './helpers.js';
 import { TOOL_NAMES } from '../src/mcp.js';
 
 // 신규(2026-07-28, 무상태)와 구형(2025, initialize 핸드셰이크) 클라이언트 모두 지원하는지 확인
@@ -55,11 +55,11 @@ for (const [label, mode, expectedVersion] of ERAS) describe(label, () => {
 
     const menu = await call('search_items', { merchant_id: cafe.merchant_id, query: '아메리카노' });
     const americano = menu.data.items[0];
-    const quote = await call('quote_order', { merchant_id: cafe.merchant_id, items: [{ item_id: americano.item_id, quantity: 2 }], fulfillment: 'pickup' });
+    const quote = await call('quote_order', { merchant_id: cafe.merchant_id, items: [{ item_id: americano.item_id, quantity: 2 }], fulfillment: 'pickup', pickup_at: cafePickupAt() });
     assert.equal(quote.data.total, 9000);
 
     const key = randomUUID();
-    const args = { mandate_id: mandate.data.mandate_id, merchant_id: cafe.merchant_id, items: [{ item_id: americano.item_id, quantity: 2 }], fulfillment: 'pickup', expected_total: quote.data.total, idempotency_key: key };
+    const args = { mandate_id: mandate.data.mandate_id, merchant_id: cafe.merchant_id, items: [{ item_id: americano.item_id, quantity: 2 }], fulfillment: 'pickup', pickup_at: quote.data.pickup_at, expected_total: quote.data.total, idempotency_key: key };
     const order = await call('create_order', args);
     assert.equal(order.data.status, 'paid');
     const replay = await call('create_order', args);

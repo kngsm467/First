@@ -1,6 +1,7 @@
 // 에이전트 작업 계층: REST 와 MCP 가 같은 함수를 호출한다(동작·검증·감사 로그가 항상 동일).
 import { ApiError } from './util.js';
-import { availability, getMerchantRow, publicMerchant, searchItems, searchMerchants } from './catalog.js';
+import { availability, getMerchantRow, publicMerchant, searchAvailableSlots, searchItems, searchMerchants } from './catalog.js';
+import { listEvents } from './events.js';
 import { getMandateForAgent, requestMandate } from './mandates.js';
 import { cancelReservation, createReservation, getReservationForAgent } from './reservations.js';
 import { cancelOrder, createOrder, getOrderForAgent, publicQuote, quote } from './orders.js';
@@ -13,6 +14,8 @@ export const agentOps = {
   get_merchant: (db, agent, a) => publicMerchant(getMerchantRow(db, a.merchant_id)),
   search_items: (db, agent, a) => ({ items: searchItems(db, { q: a.query, merchant_id: a.merchant_id, type: a.type, max_price: a.max_price, in_stock_only: a.in_stock_only, limit: a.limit }) }),
   check_availability: (db, agent, a) => availability(db, a.merchant_id, a.date, a.party_size ?? 2),
+  search_available_slots: (db, agent, a) => searchAvailableSlots(db, a),
+  list_events: (db, agent, a) => listEvents(db, agent, a),
 
   request_mandate: (db, agent, a) => requestMandate(db, agent, a),
   get_mandate: (db, agent, a) => getMandateForAgent(db, agent, a.mandate_id),

@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS merchants (
   reservation_config TEXT,               -- JSON: 영업시간·슬롯·수용량·보증금
   delivery_config    TEXT,               -- JSON: 배송비·최소주문금액 등
   owner_token_hash   TEXT NOT NULL UNIQUE,
-  status        TEXT NOT NULL DEFAULT 'active',
+  status        TEXT NOT NULL DEFAULT 'active', -- active | paused(AI 주문·예약 일시 중지)
   created_at    TEXT NOT NULL
 );
 
@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS reservations (
   party_size   INTEGER NOT NULL,
   deposit      INTEGER NOT NULL DEFAULT 0,
   notes        TEXT,
-  status       TEXT NOT NULL,            -- awaiting_user | confirmed | cancelled | completed | no_show
+  status       TEXT NOT NULL,            -- awaiting_user | confirmed | cancelled | completed | no_show | expired
   payment_ref  TEXT,
   platform_fee INTEGER NOT NULL DEFAULT 0,
   created_at   TEXT NOT NULL,
@@ -141,6 +141,30 @@ CREATE TABLE IF NOT EXISTS ledger (
   created_at   TEXT NOT NULL
 );
 
+-- 서명 요청 재사용(replay) 방지용 nonce
+CREATE TABLE IF NOT EXISTS signature_nonces (
+  agent_id   TEXT NOT NULL,
+  nonce      TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,           -- epoch ms
+  PRIMARY KEY (agent_id, nonce)
+);
+
+-- 에이전트에게 보내는 상태 변경 알림(아웃박스). 웹훅 전송 + 폴링 피드 겸용
+CREATE TABLE IF NOT EXISTS events (
+  seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+  id           TEXT NOT NULL UNIQUE,
+  agent_id     TEXT NOT NULL,
+  type         TEXT NOT NULL,            -- order.paid, reservation.confirmed, mandate.approved ...
+  data         TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  delivery     TEXT NOT NULL DEFAULT 'none', -- none | pending | delivered | failed
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER,               -- epoch ms
+  last_error   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_events_agent ON events(agent_id, seq);
+CREATE INDEX IF NOT EXISTS idx_events_delivery ON events(delivery, next_attempt_at);
+
 -- 분쟁 대응용 감사 로그: 누가(에이전트) 누구 대신(사용자) 무엇을 했는지
 CREATE TABLE IF NOT EXISTS audit_log (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -155,10 +179,20 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
+// 기존 DB 파일에 나중에 추가된 컬럼을 채워 넣는 간단한 마이그레이션
+const COLUMN_MIGRATIONS = [
+  ['agents', 'webhook_url', 'TEXT'],
+  ['agents', 'webhook_secret', 'TEXT'],
+];
+
 export function openDb(path = process.env.DB_PATH ?? 'data/platform.db') {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
   db.exec(SCHEMA);
+  for (const [table, column, type] of COLUMN_MIGRATIONS) {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  }
   return db;
 }
 

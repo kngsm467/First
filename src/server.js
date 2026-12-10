@@ -2,6 +2,7 @@ import { serve } from '@hono/node-server';
 import { openDb } from './db.js';
 import { buildApp } from './app.js';
 import { seedDemo } from './seed.js';
+import { startWebhookDispatcher } from './events.js';
 
 const port = Number(process.env.PORT ?? 8787);
 const db = openDb();
@@ -13,6 +14,8 @@ if (process.env.SEED !== 'false') {
     console.log(`데모 사용자 ${seeded.user.email} 토큰: ${seeded.user.user_token}`);
   }
 }
+
+startWebhookDispatcher(db);
 
 serve({ fetch: buildApp(db).fetch, port }, (info) => {
   console.log(`Agent-Native Commerce 실행 중: http://localhost:${info.port}`);

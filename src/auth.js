@@ -50,8 +50,8 @@ export function authenticateAgent(db, req, bodyText) {
   const agent = db.prepare('SELECT * FROM agents WHERE api_key_hash = ?').get(sha256(token));
   if (!agent) throw new ApiError(401, 'invalid_api_key', '유효하지 않은 API 키입니다.');
   if (agent.status !== 'active') throw new ApiError(403, 'agent_suspended', '정지된 에이전트입니다.');
-  if (agent.public_key) verifySignature(agent, req, bodyText);
-  rateLimit(agent);
+  if (agent.public_key) verifySignature(db, agent, req, bodyText);
+  rateLimitAgent(agent);
   return agent;
 }
 
@@ -65,8 +65,11 @@ function parseSignatureInput(header) {
   const components = [...m[2].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
   const params = {};
   for (const p of m[3].split(';').filter(Boolean)) {
-    const [k, v] = p.split('=');
-    params[k.trim()] = v?.startsWith('"') ? v.slice(1, -1) : Number(v);
+    const i = p.indexOf('=');
+    if (i < 0) continue;
+    const k = p.slice(0, i).trim();
+    const v = p.slice(i + 1).trim();
+    params[k] = v.startsWith('"') && v.endsWith('"') ? v.slice(1, -1) : Number(v);
   }
   return { label: m[1], components, params, rawParams: `(${m[2]})${m[3]}` };
 }
@@ -80,7 +83,7 @@ export function signatureBase(components, values, rawParams) {
 export const contentDigest = (body) =>
   `sha-256=:${createHash('sha256').update(body ?? '').digest('base64')}:`;
 
-function verifySignature(agent, req, bodyText) {
+function verifySignature(db, agent, req, bodyText) {
   const fail = (msg) => {
     throw new ApiError(401, 'invalid_signature', msg, '서명 에이전트는 모든 요청에 Signature-Input/Signature(RFC 9421, ed25519) 헤더를 붙여야 합니다. examples/agent-demo.js 참고.');
   };
@@ -97,6 +100,10 @@ function verifySignature(agent, req, bodyText) {
   const created = input.params.created;
   if (!Number.isFinite(created) || Math.abs(Date.now() / 1000 - created) > config.signatureMaxSkewSec) {
     fail('created 가 없거나 허용 시간(±5분)을 벗어났습니다.');
+  }
+  const nonce = input.params.nonce;
+  if (typeof nonce !== 'string' || nonce.length < 16 || nonce.length > 128) {
+    fail('서명 파라미터에 16~128자의 nonce 가 필요합니다(요청마다 새 값).');
   }
   if (hasBody && req.headers.get('content-digest') !== contentDigest(bodyText)) {
     fail('Content-Digest 가 본문과 일치하지 않습니다.');
@@ -119,22 +126,41 @@ function verifySignature(agent, req, bodyText) {
   const base = signatureBase(input.components, values, input.rawParams);
   const ok = cryptoVerify(null, Buffer.from(base), agent.public_key, Buffer.from(sigMatch[1], 'base64'));
   if (!ok) fail('서명 검증에 실패했습니다.');
+  // 서명이 맞아도 이미 쓴 nonce 면 가로챈 요청을 다시 보낸 것(replay)으로 보고 거부
+  const now = Date.now();
+  db.prepare('DELETE FROM signature_nonces WHERE expires_at < ?').run(now);
+  const used = db.prepare('INSERT OR IGNORE INTO signature_nonces (agent_id, nonce, expires_at) VALUES (?,?,?)')
+    .run(agent.id, nonce, now + 2 * config.signatureMaxSkewSec * 1000);
+  if (used.changes === 0) fail('이미 사용된 nonce 입니다(재전송된 요청).');
 }
 
 // ─────────────────────────── 요청 한도(토큰 버킷) ───────────────────────────
 const buckets = new Map();
-function rateLimit(agent) {
-  const limit = config.rateLimitPerMin[agent.tier] ?? config.rateLimitPerMin.basic;
+
+/** @returns {boolean} 허용 여부 */
+function take(key, capacity, perMs) {
   const now = Date.now();
-  const b = buckets.get(agent.id) ?? { tokens: limit, at: now };
-  b.tokens = Math.min(limit, b.tokens + ((now - b.at) / 60_000) * limit);
+  const b = buckets.get(key) ?? { tokens: capacity, at: now };
+  b.tokens = Math.min(capacity, b.tokens + ((now - b.at) / perMs) * capacity);
   b.at = now;
-  if (b.tokens < 1) {
-    buckets.set(agent.id, b);
+  const ok = b.tokens >= 1;
+  if (ok) b.tokens -= 1;
+  buckets.set(key, b);
+  return ok;
+}
+
+function rateLimitAgent(agent) {
+  const limit = config.rateLimitPerMin[agent.tier] ?? config.rateLimitPerMin.basic;
+  if (!take(`agent:${agent.id}`, limit, 60_000)) {
     throw new ApiError(429, 'rate_limited', `분당 ${limit}회 한도를 초과했습니다.`, agent.tier === 'basic' ? '공개키를 등록해 서명 에이전트(signed)가 되면 한도가 늘어납니다.' : '잠시 후 다시 시도하세요.');
   }
-  b.tokens -= 1;
-  buckets.set(agent.id, b);
+}
+
+/** 가입 엔드포인트(키 무한 발급) 남용 방지 — IP 단위 */
+export function rateLimitSignup(ip) {
+  if (!take(`signup:${ip}`, config.signupsPerHourPerIp, 3_600_000)) {
+    throw new ApiError(429, 'rate_limited', '같은 주소에서 가입 요청이 너무 많습니다.', '1시간 뒤 다시 시도하세요.');
+  }
 }
 export const _resetRateLimits = () => buckets.clear();
 

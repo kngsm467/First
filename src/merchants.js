@@ -46,6 +46,40 @@ export function registerMerchant(db, input) {
   return { merchant_id: id, merchant_token: token };
 }
 
+const SETTABLE = ['name', 'description', 'address', 'phone', 'capabilities', 'policies', 'reservation_config', 'delivery_config', 'status'];
+
+/** 영업시간·정책·배송비 변경, AI 주문 일시 중지(status: paused) 등 */
+export function updateMerchantSettings(db, merchant, patch = {}) {
+  const unknown = Object.keys(patch).filter((k) => !SETTABLE.includes(k));
+  if (unknown.length) throw new ApiError(400, 'unknown_fields', `바꿀 수 없는 항목: ${unknown.join(', ')}`, `가능한 항목: ${SETTABLE.join(', ')}`);
+  const cur = db.prepare('SELECT * FROM merchants WHERE id=?').get(merchant.id);
+  const next = {
+    name: patch.name ?? cur.name,
+    description: patch.description ?? cur.description,
+    address: patch.address ?? cur.address,
+    phone: patch.phone ?? cur.phone,
+    capabilities: patch.capabilities ?? parseJson(cur.capabilities, []),
+    policies: patch.policies ?? parseJson(cur.policies, {}),
+    reservation_config: 'reservation_config' in patch ? validateReservationConfig(patch.reservation_config) : parseJson(cur.reservation_config),
+    delivery_config: patch.delivery_config ?? parseJson(cur.delivery_config),
+    status: patch.status ?? cur.status,
+  };
+  if (!['active', 'paused'].includes(next.status)) throw new ApiError(400, 'invalid_status', 'status 는 active | paused 입니다.');
+  if (!next.name) throw new ApiError(400, 'missing_fields', 'name 은 비울 수 없습니다.');
+  if (!Array.isArray(next.capabilities) || next.capabilities.some((c) => !CAPABILITIES.includes(c))) {
+    throw new ApiError(400, 'invalid_capabilities', `capabilities 는 ${CAPABILITIES.join(', ')} 중에서 고릅니다.`);
+  }
+  if (next.capabilities.includes('reservation') && !next.reservation_config) {
+    throw new ApiError(400, 'reservation_config_required', '예약을 받으려면 reservation_config 가 필요합니다.');
+  }
+  db.prepare(
+    `UPDATE merchants SET name=?, description=?, address=?, phone=?, capabilities=?, policies=?, reservation_config=?, delivery_config=?, status=? WHERE id=?`,
+  ).run(next.name, next.description, next.address, next.phone, JSON.stringify(next.capabilities), JSON.stringify(next.policies),
+    next.reservation_config ? JSON.stringify(next.reservation_config) : null, next.delivery_config ? JSON.stringify(next.delivery_config) : null, next.status, merchant.id);
+  audit(db, { actor_type: 'merchant', actor_id: merchant.id, action: 'merchant.settings', detail: { fields: Object.keys(patch) } });
+  return { ...publicMerchant(db.prepare('SELECT * FROM merchants WHERE id=?').get(merchant.id)), status: next.status };
+}
+
 export function upsertItems(db, merchant, items) {
   if (!Array.isArray(items) || items.length === 0) throw new ApiError(400, 'missing_fields', 'items 배열이 필요합니다.');
   const out = [];
@@ -76,11 +110,21 @@ export function merchantOverview(db, merchant) {
     `SELECT COALESCE(SUM(gross),0) gross, COALESCE(SUM(fee),0) fee, COUNT(*) FILTER (WHERE kind='fee') tx_count FROM ledger WHERE merchant_id=?`,
   ).get(merchant.id);
   const byAgent = db.prepare(
-    `SELECT l.agent_id, a.name agent_name, a.operator, COUNT(*) FILTER (WHERE l.kind='fee') tx_count, SUM(l.gross) gross
+    `SELECT l.agent_id, a.name agent_name, a.operator, a.tier, COUNT(*) FILTER (WHERE l.kind='fee') tx_count, SUM(l.gross) gross
      FROM ledger l JOIN agents a ON a.id = l.agent_id WHERE l.merchant_id=? GROUP BY l.agent_id ORDER BY gross DESC`,
   ).all(merchant.id);
+  // 에이전트 품질: 이 가게에서 마감된 예약 중 노쇼 비율
+  const rsvStats = db.prepare(
+    `SELECT agent_id, COUNT(*) FILTER (WHERE status IN ('completed','no_show')) closed, COUNT(*) FILTER (WHERE status='no_show') no_shows
+     FROM reservations WHERE merchant_id=? GROUP BY agent_id`,
+  ).all(merchant.id);
+  for (const a of byAgent) {
+    const st = rsvStats.find((x) => x.agent_id === a.agent_id);
+    a.no_shows = st?.no_shows ?? 0;
+    a.no_show_rate = st?.closed ? Math.round((st.no_shows / st.closed) * 1000) / 10 : null; // %
+  }
   return {
-    merchant: publicMerchant(merchant),
+    merchant: { ...publicMerchant(merchant), status: merchant.status },
     totals: { gross_sales: ledger.gross, platform_fees: ledger.fee, transactions: ledger.tx_count },
     by_agent: byAgent,
     items: db.prepare('SELECT * FROM items WHERE merchant_id=? ORDER BY type, name').all(merchant.id).map(publicItem),
@@ -97,7 +141,11 @@ export function pendingForUser(db, user) {
 }
 
 export function activityForUser(db, user) {
-  return db.prepare(`SELECT at, actor_type, actor_id, mandate_id, action, target, detail FROM audit_log WHERE on_behalf_of=? OR (actor_type='user' AND actor_id=?) ORDER BY id DESC LIMIT 100`)
+  return db.prepare(
+    `SELECT l.at, l.actor_type, l.actor_id, a.name actor_name, l.mandate_id, l.action, l.target, l.detail FROM audit_log l
+     LEFT JOIN agents a ON l.actor_type='agent' AND a.id = l.actor_id
+     WHERE l.on_behalf_of=? OR (l.actor_type='user' AND l.actor_id=?) ORDER BY l.id DESC LIMIT 100`,
+  )
     .all(user.id, user.id)
     .map((r) => ({ ...r, detail: parseJson(r.detail) }));
 }

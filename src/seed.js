@@ -13,8 +13,8 @@ export const DEMO_MERCHANTS = [
     address: '서울 종로구 데모로 1',
     capabilities: ['reservation', 'pickup', 'delivery'],
     reservation_config: { slot_minutes: 30, duration_minutes: 90, capacity: 24, unit: 'seat', max_party: 8, min_lead_minutes: 60, max_days_ahead: 30, deposit_per_person: 0, hours: everyday('11:30', '21:30', ['mon']) },
-    delivery_config: { pickup: { lead_minutes: 20 }, delivery: { fee: 3000, min_order: 15000 } },
-    policies: { reservation: { free_cancel_hours: 3, no_show: '노쇼 2회 시 에이전트 예약 제한' }, order: { cancel_until: 'paid(가게 접수 전)' } },
+    delivery_config: { hours: everyday('11:30', '21:00', ['mon']), pickup: { lead_minutes: 20 }, delivery: { fee: 3000, min_order: 15000 } },
+    policies: { reservation: { free_cancel_hours: 3, max_no_shows: 2, no_show: '최근 180일 노쇼 2회 이상 고객은 AI 예약 불가' }, order: { cancel_until: 'paid(가게 접수 전)' } },
     items: [
       { type: 'menu', name: '불고기 정식', price: 13000, attributes: { spicy: false } },
       { type: 'menu', name: '김치찌개', price: 9000, attributes: { spicy: true } },
@@ -66,7 +66,7 @@ export const DEMO_MERCHANTS = [
     description: '테이크아웃 전문. 주문 후 10분 뒤 픽업.',
     address: '서울 성동구 데모로 5',
     capabilities: ['pickup'],
-    delivery_config: { pickup: { lead_minutes: 10 } },
+    delivery_config: { hours: everyday('08:00', '21:00'), pickup: { lead_minutes: 10 } },
     policies: { order: { cancel_until: 'paid(제조 시작 전)' } },
     items: [
       { type: 'menu', name: '아메리카노', price: 4500 },

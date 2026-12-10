@@ -4,7 +4,7 @@
 
 - 금액: 원(KRW) 정수, 부가세 포함 판매가
 - 시각: KST(+09:00) ISO8601
-- 오류 형식: {"error": {"code", "message", "hint"}} — hint 대로 조치하면 된다
+- 오류 형식: {"error": {"code", "message", "hint", "details"?}} — hint 대로 조치하면 된다. details 에는 바로 쓸 값(예: merchant_closed 의 next_open_at)이 있다
 - 변경 요청(POST /v1/orders, POST /v1/reservations)은 Idempotency-Key 헤더 필수. 재시도 시 같은 값 → 중복 결제 없음
 
 ## 연결 방법
@@ -12,17 +12,20 @@
 - MCP (권장): {{BASE}}/mcp — Streamable HTTP, 헤더 `Authorization: Bearer <api_key>`
 - REST: {{BASE}}/openapi.json
 - 에이전트 등록(키 발급): POST {{BASE}}/v1/agents/register {"name","operator","contact_url","public_key"(선택, Ed25519 PEM)}
-  - public_key 를 등록하면 모든 요청에 RFC 9421 HTTP 메시지 서명(Signature-Input/Signature, 서명 대상 "@method" "@authority" "@path" 와 본문이 있으면 "content-digest", keyid=agent_id, alg=ed25519)이 필요하고, 대신 신뢰 등급 signed(요청 한도 상향)를 받는다.
+  - public_key 를 등록하면 모든 요청에 RFC 9421 HTTP 메시지 서명(Signature-Input/Signature, 서명 대상 "@method" "@authority" "@path" 와 본문이 있으면 "content-digest", 파라미터 created·nonce(요청마다 새 값, 16~128자)·keyid=agent_id·alg=ed25519)이 필요하고, 대신 신뢰 등급 signed(요청 한도 상향)를 받는다.
+- 상태 변경 알림: list_events(GET /v1/events?after=<seq>) 로 가져오거나, PUT /v1/agents/me/webhook {"url":"https://..."} 로 웹훅을 등록한다.
+  - 웹훅 헤더 X-Webhook-Signature: t=<unix초>,v1=<hex HMAC-SHA256(webhook_secret, "<t>.<본문>")>. 실패 시 10초·1분·5분·30분·2시간·6시간 간격으로 재시도한다.
+  - 이벤트: mandate.approved|denied|revoked, order.paid|accepted|fulfilled|cancelled|expired, reservation.confirmed|cancelled|expired|completed|no_show
 
 ## 표준 흐름
 
-1. 탐색: search_merchants / search_items / get_merchant / check_availability (GET /v1/merchants, /v1/items, /v1/merchants/{id}/availability)
+1. 탐색: search_available_slots(여러 가게 빈자리를 한 번에, 희망 시각에 가까운 순) / search_merchants / search_items / get_merchant / check_availability (GET /v1/availability, /v1/merchants, /v1/items, /v1/merchants/{id}/availability)
 2. 위임장: request_mandate (POST /v1/mandates) → 응답의 approve_url 을 사용자에게 전달 → get_mandate 로 status=active 확인
    - scopes: reserve(예약), order(주문·결제), cancel(취소)
    - max_amount_per_tx(1회 한도), daily_limit(24시간 한도), confirm_above(초과 시 사용자 최종 확인)
 3. 예약: create_reservation (start_at 은 check_availability 의 값을 그대로)
 4. 주문: quote_order → 사용자에게 금액 안내 → create_order(expected_total=견적 total)
-5. 상태: status=awaiting_user 이면 사용자의 최종 확인을 기다린다(재주문 금지). paid/confirmed 이면 완료.
+5. 상태: status=awaiting_user 이면 사용자의 최종 확인을 기다린다(재주문 금지, 30분 안에 확인이 없으면 expired). paid/confirmed 이면 완료. 이후 변화는 list_events 로 받는다.
 6. 취소: cancel_order / cancel_reservation (위임장에 cancel 권한 필요). 정책은 get_merchant 의 policies 에 수치로 있다.
 
 ## 지켜야 할 것
@@ -30,3 +33,5 @@
 - 사용자가 요청하지 않은 상품·옵션을 추가하지 않는다.
 - price_changed(409)를 받으면 사용자에게 새 금액을 알리고 다시 동의를 받는다.
 - slot_full / out_of_stock 은 대안을 찾아 사용자에게 제시한다.
+- merchant_closed 는 details.next_open_at 을 사용자에게 알리고, 원하면 그 시각으로 pickup_at 을 넣어 예약 주문한다.
+- merchant_paused(가게가 AI 주문을 잠시 멈춤), no_show_limit(노쇼 누적)은 다른 가게를 찾거나 사용자에게 직접 연락을 권한다.

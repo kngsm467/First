@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>내 AI 에이전트 관리</title>
+<style>
+  :root { --fg:#1b1d21; --muted:#5f6670; --line:#e3e6ea; --accent:#1f5eff; --bg:#fafbfc; --warn:#b45309; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.6 system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; color:var(--fg); background:var(--bg); }
+  main { max-width: 720px; margin: 0 auto; padding: 28px 18px 80px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 30px 0 10px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius: 12px; padding: 4px 16px; }
+  .login { display:flex; gap:8px; margin: 16px 0; }
+  input { flex:1; font: inherit; padding: 9px 11px; border:1px solid var(--line); border-radius: 8px; }
+  button { font: inherit; padding: 8px 14px; border-radius: 8px; border:1px solid var(--line); background:#fff; cursor:pointer; min-height: 40px; white-space: nowrap; }
+  button.primary { background: var(--accent); color:#fff; border-color: var(--accent); }
+  .row { display:flex; justify-content:space-between; align-items:center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+  .row:first-child { border-top: 0; }
+  .actions { display:flex; gap: 6px; flex-shrink: 0; align-items:center; }
+  a.btnlink { display:inline-flex; align-items:center; min-height: 40px; padding: 0 12px; border-radius: 8px; background:#e7efff; color: var(--accent); text-decoration:none; white-space: nowrap; }
+  .badge { display:inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; background:#eef1f5; color: var(--muted); margin-left: 6px; }
+  .badge.on { background:#e7efff; color: var(--accent); }
+  .empty { padding: 14px 0; color: var(--muted); font-size: 14px; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>내 AI 에이전트 관리</h1>
+  <p class="muted">내 대신 예약·주문하는 AI에게 준 권한과, AI가 실제로 한 일을 한곳에서 확인합니다.</p>
+  <div class="login">
+    <input id="token" autocomplete="off" placeholder="사용자 토큰 (ut_...) — 데모용" aria-label="사용자 토큰">
+    <button class="primary" id="loadBtn">불러오기</button>
+  </div>
+  <p class="warn" id="err" role="alert"></p>
+
+  <div id="body" hidden>
+    <h2>내 확인이 필요한 결제</h2>
+    <div class="card" id="pending"></div>
+
+    <h2>AI에게 준 권한</h2>
+    <div class="card" id="mandates"></div>
+
+    <h2>AI가 한 일 (최근 100건)</h2>
+    <div class="card" id="activity"></div>
+  </div>
+</main>
+<script>
+  const $ = (s) => document.querySelector(s);
+  const won = (n) => Number(n).toLocaleString('ko-KR') + '원';
+  const kst = (s) => s ? new Date(s).toLocaleString('sv-SE', { timeZone: 'Asia/Seoul', hour12: false }).slice(0, 16) : '';
+  const SCOPE = { reserve: '예약', order: '주문·결제', cancel: '취소' };
+  const STATUS = { requested: '승인 대기', active: '사용 중', denied: '거절', revoked: '철회', expired: '만료' };
+  const ACTION = {
+    'user.register': '가입', 'mandate.request': 'AI가 권한을 요청함', 'mandate.approve': '권한 승인', 'mandate.deny': '권한 거절', 'mandate.revoke': '권한 철회',
+    'reservation.create': 'AI가 예약함', 'reservation.user_confirm': '예약 결제 확인', 'reservation.cancel': '예약 취소',
+    'reservation.hold_expired': '확인 기한 지나 예약 자동 취소', 'reservation.completed': '방문 완료', 'reservation.no_show': '노쇼 처리됨',
+    'order.create': 'AI가 주문함', 'order.user_confirm': '주문 결제 확인', 'order.cancel': '주문 취소', 'order.hold_expired': '확인 기한 지나 주문 자동 취소',
+  };
+  $('#token').value = localStorage.getItem('user_token') || '';
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, { ...opts, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + $('#token').value.trim() } });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error?.message || '요청 실패');
+    return body;
+  }
+  const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+  const btn = (label, primary, fn) => {
+    const b = el('button', { textContent: label, className: primary ? 'primary' : '' });
+    b.onclick = async () => { b.disabled = true; try { await fn(); await load(); } catch (e) { alert(e.message); b.disabled = false; } };
+    return b;
+  };
+  const rowsOrEmpty = (box, rows, emptyText) => box.replaceChildren(...(rows.length ? rows : [el('div', { className: 'empty', textContent: emptyText })]));
+
+  async function load() {
+    $('#err').textContent = '';
+    try {
+      localStorage.setItem('user_token', $('#token').value.trim());
+      const [p, m, a] = await Promise.all([api('/v1/me/pending'), api('/v1/me/mandates'), api('/v1/me/activity')]);
+      $('#body').hidden = false;
+
+      rowsOrEmpty($('#pending'), [
+        ...p.orders.map((o) => el('div', { className: 'row' },
+          el('div', {}, el('div', { textContent: `${o.merchant_name} 주문 ${won(o.total)}` }), el('div', { className: 'muted', textContent: o.lines.map((l) => `${l.name}×${l.quantity}`).join(', ') })),
+          el('div', { className: 'actions' }, btn('결제 확인', true, () => api(`/v1/me/orders/${o.order_id}/confirm`, { method: 'POST' })), btn('취소', false, () => api(`/v1/me/orders/${o.order_id}/cancel`, { method: 'POST' }))))),
+        ...p.reservations.map((r) => el('div', { className: 'row' },
+          el('div', {}, el('div', { textContent: `${r.merchant_name} 예약 보증금 ${won(r.deposit)}` }), el('div', { className: 'muted', textContent: `${kst(r.start_at)} · ${r.party_size}명` })),
+          el('div', { className: 'actions' }, btn('결제 확인', true, () => api(`/v1/me/reservations/${r.reservation_id}/confirm`, { method: 'POST' })), btn('취소', false, () => api(`/v1/me/reservations/${r.reservation_id}/cancel`, { method: 'POST' }))))),
+      ], '확인할 결제가 없습니다.');
+
+      rowsOrEmpty($('#mandates'), m.mandates.map((x) => {
+        const info = el('div', {},
+          el('div', {}, document.createTextNode(x.scopes.map((s) => SCOPE[s] || s).join(' · ')), el('span', { className: 'badge' + (x.status === 'active' ? ' on' : ''), textContent: STATUS[x.status] || x.status })),
+          el('div', { className: 'muted', textContent: `1회 ${won(x.max_amount_per_tx)} · 하루 ${won(x.daily_limit)} · ${won(x.confirm_above)} 초과 시 내 확인 · ${kst(x.expires_at).slice(0, 10)}까지` }),
+          el('div', { className: 'muted', textContent: `${x.agent_name ?? x.agent_id}${x.agent_operator ? ' (' + x.agent_operator + ')' : ''}${x.purpose ? ' · ' + x.purpose : ''}` }));
+        const actions = el('div', { className: 'actions' });
+        if (x.status === 'requested') actions.append(el('a', { href: `/consent/${x.mandate_id}`, textContent: '검토', className: 'btnlink' }));
+        if (['active', 'requested'].includes(x.status)) actions.append(btn('철회', false, () => confirm('이 권한을 철회할까요?') && api(`/v1/me/mandates/${x.mandate_id}/revoke`, { method: 'POST' })));
+        return el('div', { className: 'row' }, info, actions);
+      }), '아직 AI에게 준 권한이 없습니다.');
+
+      rowsOrEmpty($('#activity'), a.activity.map((x) => el('div', { className: 'row' },
+        el('div', {}, el('div', { textContent: ACTION[x.action] || x.action }), el('div', { className: 'muted', textContent: `${x.actor_type === 'agent' ? x.actor_name ?? 'AI' : x.actor_type === 'system' ? '시스템' : x.actor_type === 'merchant' ? '가게' : '나'}${x.detail?.total ? ' · ' + won(x.detail.total) : ''}` })),
+        el('div', { className: 'muted', textContent: kst(x.at) }))), '기록이 없습니다.');
+    } catch (e) { $('#err').textContent = e.message; }
+  }
+  $('#loadBtn').onclick = load;
+  if ($('#token').value) load();
+</script>
+</body>
+</html>

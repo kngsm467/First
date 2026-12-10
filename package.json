@@ -16,11 +16,11 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",
-    "@modelcontextprotocol/server": "^2.4.0",
+    "@modelcontextprotocol/server": "^2.5.0",
     "hono": "^4.13.23",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "^2.4.0"
+    "@modelcontextprotocol/client": "^2.5.0"
   }
 }

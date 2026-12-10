@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { client, nextOpenDate, setupAgentWithMandate, startServer } from './helpers.js';
+import { cafePickupAt, client, nextOpenDate, setupAgentWithMandate, startServer } from './helpers.js';
 
 let ctx;
 before(async () => (ctx = await startServer()));
@@ -172,7 +172,7 @@ test('위임장 한도·권한·철회가 지켜진다', async () => {
   const { agent, user, mandateId } = await setupAgentWithMandate(ctx, { scopes: ['order'], max_amount_per_tx: 10000, confirm_above: 10000 });
   const cafe = ctx.merchantId('데모 커피 빈스');
   const latte = ctx.itemId('바닐라빈 라테');
-  const base = { mandate_id: mandateId, merchant_id: cafe, fulfillment: 'pickup' };
+  const base = { mandate_id: mandateId, merchant_id: cafe, fulfillment: 'pickup', pickup_at: cafePickupAt() };
 
   const big = await agent.post('/v1/orders', { ...base, items: [{ item_id: latte, quantity: 2 }] }, { 'idempotency-key': randomUUID() });
   assert.equal(big.body.error.code, 'exceeds_tx_limit'); // 11,600원 > 10,000원

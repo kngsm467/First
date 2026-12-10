@@ -14,14 +14,16 @@ export const sha256 = (s) => createHash('sha256').update(s).digest('hex');
 
 /** 에이전트가 그대로 분기 처리할 수 있도록 코드·HTTP 상태·해결 힌트를 담은 오류 */
 export class ApiError extends Error {
-  constructor(status, code, message, hint) {
+  /** @param {object} [details] 에이전트가 바로 쓸 수 있는 구조화된 값(예: next_open_at) */
+  constructor(status, code, message, hint, details) {
     super(message);
     this.status = status;
     this.code = code;
     this.hint = hint;
+    this.details = details;
   }
   toJSON() {
-    return { error: { code: this.code, message: this.message, ...(this.hint && { hint: this.hint }) } };
+    return { error: { code: this.code, message: this.message, ...(this.hint && { hint: this.hint }), ...(this.details && { details: this.details }) } };
   }
 }
 
@@ -62,6 +64,30 @@ export function toKst(isoLike) {
 }
 
 export const kstIso = (date, time) => `${date}T${time}:00${KST_OFFSET}`;
+
+/** 요일별 영업시간 {mon:["08:00","21:00"], sun:null} 기준으로 그 시각에 영업 중인지 */
+export function isOpenAt(hours, epoch) {
+  const { date, time } = toKst(new Date(epoch).toISOString());
+  const h = hours[weekdayOf(date)];
+  if (!h) return false;
+  const t = toMinutes(time);
+  return t >= toMinutes(h[0]) && t < toMinutes(h[1]);
+}
+
+/** fromEpoch 이후 처음 영업 중인 시각(분 단위로 올림). 7일 안에 없으면 null */
+export function nextOpenAt(hours, fromEpoch) {
+  const start = Math.ceil(fromEpoch / 60_000) * 60_000;
+  if (isOpenAt(hours, start)) return toKst(new Date(start).toISOString()).iso;
+  const { date } = toKst(new Date(start).toISOString());
+  for (let i = 0; i <= 7; i++) {
+    const d = new Date(Date.parse(`${date}T00:00:00Z`) + i * 86400_000).toISOString().slice(0, 10);
+    const h = hours[weekdayOf(d)];
+    if (!h) continue;
+    const openEpoch = Date.parse(kstIso(d, h[0]));
+    if (openEpoch > start) return kstIso(d, h[0]);
+  }
+  return null;
+}
 
 /** 요청 본문 해시(멱등성 키 재사용 시 다른 요청인지 판별) */
 export function stableHash(obj) {

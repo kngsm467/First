@@ -7,9 +7,9 @@ import { client, nextOpenDate, startServer } from '../test/helpers.js';
 const won = (n) => `${Number(n).toLocaleString('ko-KR')}원`;
 const width = (t) => [...t].reduce((w, ch) => w + (ch.codePointAt(0) > 0x1100 ? 2 : 1), 0);
 const say = (who, msg) => console.log(`${who}${' '.repeat(Math.max(0, 7 - width(who)))}│ ${msg}`);
-/** 오늘(KST) 기준 2일 이후의 첫 토요일 */
+/** 오늘(KST) 기준 내일 이후의 첫 토요일 */
 function nextSaturday() {
-  for (let i = 2; i < 10; i++) {
+  for (let i = 1; i < 9; i++) {
     const d = new Date(Date.now() + 9 * 3600_000 + i * 86400_000);
     if (d.getUTCDay() === 6) return d.toISOString().slice(0, 10);
   }
@@ -39,11 +39,13 @@ say('AI', `권한 요청 → 승인 링크 전달: ${mandate.approve_url}`);
 await user.post(`/v1/me/mandates/${mandate.mandate_id}/approve`, { daily_limit: 200000 });
 say('사용자', '승인 (1회 10만원, 하루 20만원, 5만원 초과는 내가 직접 확인)');
 
-// 3) 예약: 한식당
+// 3) 예약: 여러 가게 빈자리를 한 번에 찾고 고르기
 const date = nextSaturday();
-const hansik = (await tool('search_merchants', { capability: 'reservation', category: 'restaurant', query: '한식' })).merchants[0];
-const av = await tool('check_availability', { merchant_id: hansik.merchant_id, date, party_size: 4 });
-const slot = av.slots.find((s) => s.time === '19:00' && s.bookable) ?? av.slots.find((s) => s.bookable);
+const found = await tool('search_available_slots', { date, time: '19:00', party_size: 4, category: 'restaurant', query: '한식' });
+const pick = found.results[0];
+const slot = pick.slots[0];
+say('AI', `토요일 19시 전후 4명 가능한 한식당 ${found.results.length}곳 중 '${pick.name}' ${slot.time} 선택 (무료취소 ${pick.free_cancel_hours}시간 전까지)`);
+const hansik = { name: pick.name, merchant_id: pick.merchant_id };
 const rsv = await tool('create_reservation', { mandate_id: mandate.mandate_id, merchant_id: hansik.merchant_id, start_at: slot.start_at, party_size: 4, notes: '아이 의자 1개', idempotency_key: randomUUID() });
 say('AI', `${hansik.name} ${slot.start_at.replace('T', ' ').slice(0, 16)} 4명 예약 → ${rsv.status} (전화 0통)`);
 
@@ -51,9 +53,16 @@ say('AI', `${hansik.name} ${slot.start_at.replace('T', ' ').slice(0, 16)} 4명 �
 const cafe = (await tool('search_merchants', { capability: 'pickup', category: 'cafe' })).merchants[0];
 const americano = (await tool('search_items', { merchant_id: cafe.merchant_id, query: '아메리카노' })).items[0];
 const coffeeReq = { merchant_id: cafe.merchant_id, items: [{ item_id: americano.item_id, quantity: 2 }], fulfillment: 'pickup' };
-const cq = await tool('quote_order', coffeeReq);
+let cq = await mcp.callTool({ name: 'quote_order', arguments: coffeeReq });
+if (cq.isError) {
+  // 영업시간이 아니면 오류에 담긴 다음 영업 시각으로 예약 주문
+  const err = JSON.parse(cq.content[0].text).error;
+  say('AI', `지금은 ${cafe.name} 영업시간이 아님(${err.code}) → ${err.details.next_open_at.slice(5, 16).replace('T', ' ')} 픽업으로 예약 주문`);
+  coffeeReq.pickup_at = err.details.next_open_at;
+}
+cq = await tool('quote_order', coffeeReq);
 const coffee = await tool('create_order', { ...coffeeReq, mandate_id: mandate.mandate_id, expected_total: cq.total, idempotency_key: randomUUID() });
-say('AI', `${cafe.name} 아메리카노 2잔 ${won(coffee.total)} → ${coffee.status}, 픽업 ${coffee.pickup_at.slice(11, 16)}`);
+say('AI', `${cafe.name} 아메리카노 2잔 ${won(coffee.total)} → ${coffee.status}, 픽업 ${coffee.pickup_at.slice(5, 16).replace('T', ' ')}`);
 
 // 5) 쇼핑: 최저가 비교 후 주문
 const mugs = (await tool('search_items', { query: '머그', type: 'product', in_stock_only: true })).items;
@@ -74,7 +83,14 @@ say('AI', `${sushi.name} 2명 보증금 ${won(sRsv.deposit)} → ${sRsv.status} 
 await user.post(`/v1/me/reservations/${sRsv.reservation_id}/confirm`);
 say('사용자', `확인 → ${(await tool('get_reservation', { reservation_id: sRsv.reservation_id })).status}`);
 
-// 7) 사장님 화면
+// 7) 가게가 주문을 접수하면 AI는 알림 피드로 바로 안다(같은 주문을 반복 조회할 필요 없음)
+const cafeOwner = client(ctx.base, ctx.seeded.merchants.find((x) => x.name === cafe.name).merchant_token);
+await cafeOwner.post(`/v1/merchant/orders/${coffee.order_id}/accept`);
+const feed = await tool('list_events', { after: 0 });
+say('AI', `알림 ${feed.events.length}건 수신: ${[...new Set(feed.events.map((e) => e.type))].join(', ')}`);
+say('AI', `→ "커피 주문을 가게에서 접수했어요"라고 사용자에게 알림`);
+
+// 8) 사장님 화면
 console.log('');
 for (const name of [hansik.name, cafe.name, sushi.name]) {
   const m = ctx.seeded.merchants.find((x) => x.name === name);

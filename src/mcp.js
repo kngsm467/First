@@ -33,6 +33,18 @@ const TOOLS = [
     })],
   ['check_availability', '예약 가능 시간 조회', '특정 날짜(KST)의 예약 가능한 시작 시각과 남은 수용량, 필요한 보증금을 돌려줍니다.', READ,
     z.object({ merchant_id: z.string(), date: z.string().describe('YYYY-MM-DD (KST)'), party_size: z.number().int().min(1).default(2) })],
+  ['search_available_slots', '여러 가게 빈자리 한 번에 찾기', '날짜·인원(·희망 시각)으로 예약 가능한 가게와 시간을 한 번에 찾습니다. time 을 주면 그 시각에 가까운 순으로 정렬합니다. "토요일 7시쯤 4명 한식" 같은 요청에 쓰세요.', READ,
+    z.object({
+      date: z.string().describe('YYYY-MM-DD (KST)'),
+      time: z.string().regex(/^\d{2}:\d{2}$/).optional().describe('희망 시각 HH:MM (KST)'),
+      window_minutes: z.number().int().min(0).max(720).default(60).describe('희망 시각 앞뒤 허용 범위(분)'),
+      party_size: z.number().int().min(1).default(2),
+      category: z.string().optional(),
+      query: z.string().optional(),
+      limit: z.number().int().min(1).max(50).optional(),
+    })],
+  ['list_events', '상태 변경 알림 가져오기', '내 에이전트의 주문·예약·위임장 상태 변경(사용자 승인, 가게 접수·완료, 자동 만료, 노쇼 등)을 오래된 순으로 가져옵니다. 응답의 next_after 를 다음 호출의 after 로 넘기세요. 웹훅을 등록했다면 같은 내용이 POST 로도 옵니다.', READ,
+    z.object({ after: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(200).optional() })],
   ['request_mandate', '사용자 위임장 요청', '사용자 대신 예약·주문·취소하려면 먼저 위임장이 필요합니다. 반환된 approve_url 을 사용자에게 전달해 승인을 받으세요. 한도는 원 단위입니다.', { ...WRITE, idempotentHint: false },
     z.object({
       user_email: z.string().email(),
@@ -81,7 +93,8 @@ const errorResult = (err) => ({ isError: true, content: [{ type: 'text', text: J
 export const INSTRUCTIONS = `AI 에이전트 전용 예약·쇼핑·주문 플랫폼입니다.
 권장 흐름: (1) search_merchants / search_items / check_availability 로 탐색 → (2) request_mandate 로 사용자 위임장을 받고 approve_url 을 사용자에게 전달 → get_mandate 로 active 확인 → (3) 예약은 create_reservation, 주문은 quote_order 후 create_order(expected_total 포함).
 모든 금액은 원(KRW) 정수, 시각은 KST(+09:00)입니다. 변경 작업에는 idempotency_key 를 넣고, 재시도 시 같은 값을 쓰세요. 오류는 {error:{code,message,hint}} 형식이며 hint 대로 조치하면 됩니다.
-status=awaiting_user 는 사용자 최종 확인 대기 상태입니다. 사용자가 확인하기 전에 다시 주문하지 마세요.`;
+status=awaiting_user 는 사용자 최종 확인 대기 상태입니다. 사용자가 확인하기 전에 다시 주문하지 마세요.
+사용자 승인·가게 접수·자동 만료 같은 변화는 list_events 로 확인하세요(같은 상태를 반복 조회할 필요 없음).`;
 
 /** 인증된 에이전트 1명에 대한 MCP 서버 인스턴스 */
 export function buildMcpServer(db, agent) {

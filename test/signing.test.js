@@ -49,6 +49,17 @@ test('API 키만 훔쳐서는 서명 에이전트로 행세할 수 없다', asyn
   assert.match(tampered.body.error.message, /Content-Digest/);
 });
 
+test('가로챈 서명 요청을 그대로 다시 보내면(replay) 거부', async () => {
+  const keys = generateAgentKeys();
+  const reg = (await client(ctx.base).post('/v1/agents/register', { name: 's', operator: 't', public_key: keys.publicKeyPem })).body;
+  const url = `${ctx.base}/v1/agents/me`;
+  const headers = { authorization: `Bearer ${reg.api_key}`, ...signRequest({ method: 'GET', url, agentId: reg.agent_id, privateKey: keys.privateKey }) };
+  assert.equal((await fetch(url, { headers })).status, 200);
+  const replay = await fetch(url, { headers });
+  assert.equal(replay.status, 401);
+  assert.match((await replay.json()).error.message, /nonce/);
+});
+
 test('잘못된 공개키는 등록 거부', async () => {
   const r = await client(ctx.base).post('/v1/agents/register', { name: 's', operator: 't', public_key: 'not a key' });
   assert.equal(r.body.error.code, 'invalid_public_key');

@@ -1,11 +1,12 @@
 // 주문: 쇼핑(배송)과 음식·상품 주문(픽업/배달)을 하나의 흐름으로.
 // 견적(quote) → 주문(create, expected_total 로 가격 변동 감지) → (필요 시 사용자 확인) → 결제 → 가맹점 접수/완료
 import { tx } from './db.js';
-import { ApiError, newId, nowIso, parseJson, toKst } from './util.js';
+import { ApiError, isOpenAt, newId, nextOpenAt, nowIso, parseJson, toKst } from './util.js';
 import { config } from './config.js';
 import { audit } from './audit.js';
 import { authorize } from './mandates.js';
-import { getMerchantRow } from './catalog.js';
+import { assertAccepting, getMerchantRow } from './catalog.js';
+import { emit } from './events.js';
 import { charge, refund } from './payments.js';
 import { HOLD_MINUTES } from './holds.js';
 
@@ -45,6 +46,7 @@ export function quote(db, { merchant_id, items, fulfillment, address, pickup_at 
     throw new ApiError(400, 'invalid_fulfillment', `fulfillment 는 ${FULFILLMENTS.join(' | ')} 중 하나입니다.`);
   }
   const m = getMerchantRow(db, merchant_id);
+  assertAccepting(m);
   const caps = parseJson(m.capabilities, []);
   if (!caps.includes(fulfillment)) {
     throw new ApiError(400, 'fulfillment_not_supported', `이 가맹점은 '${fulfillment}' 를 지원하지 않습니다(지원: ${caps.join(', ')}).`);
@@ -54,12 +56,23 @@ export function quote(db, { merchant_id, items, fulfillment, address, pickup_at 
     throw new ApiError(400, 'address_required', '배송/배달에는 address 가 필요합니다.');
   }
   let pickupIso = null;
+  const hours = parseJson(m.delivery_config, {}).hours; // 포장·배달 주문 받는 시간(택배는 해당 없음)
   if (fulfillment === 'pickup') {
     const lead = dcfg.lead_minutes ?? 0;
     pickupIso = pickup_at ? toKst(pickup_at).iso : toKst(new Date(Date.now() + lead * 60_000).toISOString()).iso;
     if (Date.parse(pickupIso) < Date.now() + lead * 60_000 - 60_000) {
       throw new ApiError(409, 'pickup_too_soon', `픽업은 최소 ${lead}분 뒤부터 가능합니다.`);
     }
+    if (hours && !isOpenAt(hours, Date.parse(pickupIso))) {
+      const next = nextOpenAt(hours, Math.max(Date.parse(pickupIso), Date.now() + lead * 60_000));
+      throw new ApiError(409, 'merchant_closed', `${pickupIso.slice(11, 16)} 은 영업시간이 아닙니다.`,
+        next ? `사용자가 원하면 pickup_at 에 영업시간 안의 시각(가장 빠른 시각 ${next})을 넣어 예약 주문하세요.` : '당분간 영업 일정이 없습니다.',
+        { next_open_at: next, hours_kst: hours });
+    }
+  }
+  if (fulfillment === 'delivery' && hours && !isOpenAt(hours, Date.now())) {
+    const next = nextOpenAt(hours, Date.now());
+    throw new ApiError(409, 'merchant_closed', '지금은 배달 주문을 받지 않는 시간입니다.', next ? `${next} 이후에 다시 주문하세요.` : undefined, { next_open_at: next, hours_kst: hours });
   }
 
   const merged = new Map();
@@ -109,6 +122,7 @@ function finalize(db, o, user) {
   db.prepare(`UPDATE orders SET status='paid', payment_ref=?, platform_fee=?, updated_at=? WHERE id=?`).run(pay?.payment_ref ?? null, fee, nowIso(), o.id);
   db.prepare(`INSERT INTO ledger (merchant_id, agent_id, ref_type, ref_id, gross, fee, kind, created_at) VALUES (?,?,?,?,?,?,'fee',?)`)
     .run(o.merchant_id, o.agent_id, 'order', o.id, o.subtotal, fee, nowIso());
+  emit(db, o.agent_id, 'order.paid', publicOrder(getRow(db, o.id)));
 }
 
 export function createOrder(db, agent, input) {
@@ -187,6 +201,7 @@ export function cancelOrder(db, actor, id, reason) {
         .run(o.merchant_id, o.agent_id, 'order', o.id, -o.subtotal, -o.platform_fee, nowIso());
     }
     audit(db, { actor_type: actor.type, actor_id: actor.id, on_behalf_of: o.user_id, mandate_id: o.mandate_id, action: 'order.cancel', target: id, detail: { reason } });
+    emit(db, o.agent_id, 'order.cancelled', { ...publicOrder(getRow(db, id)), cancelled_by: actor.type, refund_amount: o.status === 'paid' ? o.total : 0 });
     return { ...publicOrder(getRow(db, id)), refund_amount: o.status === 'paid' ? o.total : 0, ...(rf && { refund_ref: rf.refund_ref }) };
   });
 }
@@ -200,9 +215,13 @@ export function merchantUpdateOrder(db, merchant, id, action) {
   const t = MERCHANT_TRANSITIONS[action];
   if (!t) throw new ApiError(400, 'invalid_action', 'action 은 accept | fulfill | cancel 입니다.');
   if (o.status !== t[0]) throw new ApiError(409, 'invalid_transition', `${o.status} 상태에서는 ${action} 할 수 없습니다.`);
-  db.prepare('UPDATE orders SET status=?, updated_at=? WHERE id=?').run(t[1], nowIso(), id);
-  audit(db, { actor_type: 'merchant', actor_id: merchant.id, action: `order.${action}`, target: id });
-  return publicOrder(getRow(db, id));
+  return tx(db, () => {
+    db.prepare('UPDATE orders SET status=?, updated_at=? WHERE id=?').run(t[1], nowIso(), id);
+    audit(db, { actor_type: 'merchant', actor_id: merchant.id, action: `order.${action}`, target: id });
+    const out = publicOrder(getRow(db, id));
+    emit(db, o.agent_id, `order.${t[1]}`, out);
+    return out;
+  });
 }
 
 export function listOrdersForMerchant(db, merchantId) {

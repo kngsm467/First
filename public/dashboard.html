@@ -14,6 +14,13 @@
   .muted { color: var(--muted); font-size: 13px; }
   .card { background:#fff; border:1px solid var(--line); border-radius: 12px; padding: 16px; }
   .login { display:flex; gap: 8px; margin: 16px 0; }
+  .head { display:flex; justify-content:space-between; align-items:center; gap: 12px; margin: 28px 0 10px; }
+  .head h2 { margin: 0; }
+  .pill { font-size: 13px; padding: 2px 10px; border-radius: 999px; background:#e7f6ec; color:#17643a; }
+  .pill.off { background:#fdf0e1; color:#9a4a07; }
+  td input { width: 96px; padding: 6px 8px; text-align: right; }
+  td input[type=checkbox] { width: auto; }
+  .btns { display:flex; gap: 6px; }
   input { flex:1; font: inherit; padding: 9px 11px; border:1px solid var(--line); border-radius: 8px; }
   button { font: inherit; padding: 8px 14px; border-radius: 8px; border:1px solid var(--line); background:#fff; cursor:pointer; min-height: 40px; }
   button.primary { background: var(--accent); color:#fff; border-color: var(--accent); }
@@ -38,7 +45,10 @@
   <p id="err" role="alert"></p>
 
   <div id="body" hidden>
-    <h2 id="mname"></h2>
+    <div class="head">
+      <h2><span id="mname"></span> <span class="pill" id="accepting"></span></h2>
+      <button id="pauseBtn"></button>
+    </div>
     <div class="kpis">
       <div class="card kpi"><div class="muted">AI 경유 매출</div><div class="v" id="gross"></div></div>
       <div class="card kpi"><div class="muted">거래 건수</div><div class="v" id="txc"></div></div>
@@ -52,7 +62,10 @@
     <div class="card wrap"><table><thead><tr><th>접수</th><th>내용</th><th>방식</th><th class="num">합계</th><th>상태</th><th></th></tr></thead><tbody id="ord"></tbody></table></div>
 
     <h2>에이전트별 거래</h2>
-    <div class="card wrap"><table><thead><tr><th>에이전트</th><th>운영사</th><th class="num">건수</th><th class="num">매출</th></tr></thead><tbody id="agents"></tbody></table></div>
+    <div class="card wrap"><table><thead><tr><th>에이전트</th><th>운영사</th><th>등급</th><th class="num">건수</th><th class="num">매출</th><th class="num">노쇼율</th></tr></thead><tbody id="agents"></tbody></table></div>
+
+    <div class="head"><h2>메뉴·상품 (가격·재고 바로 수정)</h2><button class="primary" id="saveItems">변경 저장</button></div>
+    <div class="card wrap"><table><thead><tr><th>이름</th><th>종류</th><th class="num">가격(원)</th><th class="num">재고(빈칸=무제한)</th><th>판매</th></tr></thead><tbody id="items"></tbody></table></div>
   </div>
 </main>
 <script>
@@ -60,23 +73,28 @@
   const won = (n) => Number(n).toLocaleString('ko-KR') + '원';
   // 모든 시각을 한국 시간(KST)으로 표시
   const dt = (s) => s ? new Date(s).toLocaleString('sv-SE', { timeZone: 'Asia/Seoul', hour12: false }).slice(0, 16) : '';
-  const ST = { awaiting_user: '고객 확인 대기', confirmed: '확정', cancelled: '취소', paid: '결제완료', accepted: '접수', fulfilled: '완료' };
+  const ST = { awaiting_user: '고객 확인 대기', confirmed: '확정', cancelled: '취소', paid: '결제완료', accepted: '접수', fulfilled: '완료', expired: '확인 기한 만료', completed: '방문 완료', no_show: '노쇼' };
+  let current = null;
   const FUL = { shipping: '택배', pickup: '포장', delivery: '배달' };
   $('#token').value = localStorage.getItem('merchant_token') || '';
 
   async function api(path, opts = {}) {
-    const res = await fetch(path, { ...opts, headers: { authorization: 'Bearer ' + $('#token').value.trim() } });
+    const res = await fetch(path, { ...opts, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + $('#token').value.trim() } });
     const body = await res.json();
     if (!res.ok) throw new Error(body.error?.message || '요청 실패');
     return body;
   }
   const td = (text, cls) => Object.assign(document.createElement('td'), { textContent: text, className: cls || '' });
-  function actionCell(label, path) {
+  /** actions: [[라벨, 경로], ...] */
+  function actionCell(actions) {
     const cell = document.createElement('td');
-    if (!label) return cell;
-    const b = Object.assign(document.createElement('button'), { textContent: label });
-    b.onclick = async () => { b.disabled = true; try { await api(path, { method: 'POST' }); await load(); } catch (e) { alert(e.message); b.disabled = false; } };
-    cell.append(b); return cell;
+    const wrap = Object.assign(document.createElement('div'), { className: 'btns' });
+    for (const [label, path] of actions) {
+      const b = Object.assign(document.createElement('button'), { textContent: label });
+      b.onclick = async () => { b.disabled = true; try { await api(path, { method: 'POST' }); await load(); } catch (e) { alert(e.message); b.disabled = false; } };
+      wrap.append(b);
+    }
+    cell.append(wrap); return cell;
   }
 
   async function load() {
@@ -85,14 +103,22 @@
       localStorage.setItem('merchant_token', $('#token').value.trim());
       const [ov, rs, os] = await Promise.all([api('/v1/merchant/overview'), api('/v1/merchant/reservations'), api('/v1/merchant/orders')]);
       $('#body').hidden = false;
+      current = ov;
       $('#mname').textContent = ov.merchant.name;
+      const on = ov.merchant.status === 'active';
+      $('#accepting').textContent = on ? 'AI 주문·예약 받는 중' : 'AI 주문·예약 일시 중지';
+      $('#accepting').className = 'pill' + (on ? '' : ' off');
+      $('#pauseBtn').textContent = on ? '잠시 멈추기 (바쁠 때)' : '다시 받기';
       $('#gross').textContent = won(ov.totals.gross_sales);
       $('#txc').textContent = ov.totals.transactions + '건';
       $('#fees').textContent = won(ov.totals.platform_fees);
       $('#rsv').replaceChildren(...rs.reservations.map((r) => {
         const tr = document.createElement('tr');
-        tr.append(td(dt(r.start_at)), td(r.party_size, 'num'), td(won(r.deposit), 'num'), td(ST[r.status] || r.status), td(r.agent_id),
-          actionCell(['confirmed', 'awaiting_user'].includes(r.status) ? '취소' : '', `/v1/merchant/reservations/${r.reservation_id}/cancel`));
+        const base = `/v1/merchant/reservations/${r.reservation_id}/`;
+        const past = Date.parse(r.start_at) <= Date.now();
+        const acts = r.status === 'confirmed' && past ? [['방문 완료', base + 'complete'], ['노쇼', base + 'no_show']]
+          : ['confirmed', 'awaiting_user'].includes(r.status) ? [['취소', base + 'cancel']] : [];
+        tr.append(td(dt(r.start_at)), td(r.party_size, 'num'), td(won(r.deposit), 'num'), td(ST[r.status] || r.status), td(r.agent_name || r.agent_id), actionCell(acts));
         return tr;
       }));
       const next = { paid: ['접수', 'accept'], accepted: ['완료', 'fulfill'] };
@@ -100,17 +126,39 @@
         const tr = document.createElement('tr');
         const n = next[o.status];
         tr.append(td(dt(o.created_at)), td(o.lines.map((l) => `${l.name}×${l.quantity}`).join(', ')), td(FUL[o.fulfillment] || o.fulfillment),
-          td(won(o.total), 'num'), td(ST[o.status] || o.status), actionCell(n?.[0], n ? `/v1/merchant/orders/${o.order_id}/${n[1]}` : ''));
+          td(won(o.total), 'num'), td(ST[o.status] || o.status), actionCell(n ? [[n[0], `/v1/merchant/orders/${o.order_id}/${n[1]}`]] : []));
         return tr;
       }));
       $('#agents').replaceChildren(...ov.by_agent.map((a) => {
         const tr = document.createElement('tr');
-        tr.append(td(a.agent_name), td(a.operator), td(a.tx_count, 'num'), td(won(a.gross), 'num'));
+        tr.append(td(a.agent_name), td(a.operator), td(a.tier === 'signed' ? '서명 검증' : '기본'), td(a.tx_count, 'num'), td(won(a.gross), 'num'),
+          td(a.no_show_rate == null ? '-' : `${a.no_show_rate}% (${a.no_shows}건)`, 'num'));
+        return tr;
+      }));
+      $('#items').replaceChildren(...ov.items.map((it) => {
+        const tr = document.createElement('tr');
+        tr.dataset.id = it.item_id;
+        const inp = (v, cls) => { const c = document.createElement('td'); c.className = 'num'; c.append(Object.assign(document.createElement('input'), { type: 'number', min: 0, value: v ?? '', className: cls })); return c; };
+        const chk = document.createElement('td'); chk.append(Object.assign(document.createElement('input'), { type: 'checkbox', checked: it.active !== false, className: 'active' }));
+        tr.append(td(it.name), td(it.type === 'menu' ? '메뉴' : '상품'), inp(it.price, 'price'), inp(it.stock, 'stock'), chk);
         return tr;
       }));
     } catch (e) { $('#err').textContent = e.message; }
   }
   $('#loadBtn').onclick = load;
+  $('#pauseBtn').onclick = async () => {
+    const next = current.merchant.status === 'active' ? 'paused' : 'active';
+    try { await api('/v1/merchant/settings', { method: 'PATCH', body: JSON.stringify({ status: next }) }); await load(); } catch (e) { alert(e.message); }
+  };
+  $('#saveItems').onclick = async () => {
+    const items = [...document.querySelectorAll('#items tr')].map((tr) => {
+      const orig = current.items.find((i) => i.item_id === tr.dataset.id);
+      const stock = tr.querySelector('.stock').value;
+      return { item_id: orig.item_id, type: orig.type, name: orig.name, description: orig.description, attributes: orig.attributes,
+        price: Number(tr.querySelector('.price').value), stock: stock === '' ? null : Number(stock), active: tr.querySelector('.active').checked };
+    });
+    try { await api('/v1/merchant/items', { method: 'PUT', body: JSON.stringify({ items }) }); await load(); alert('저장했습니다.'); } catch (e) { alert(e.message); }
+  };
   if ($('#token').value) load();
 </script>
 </body>

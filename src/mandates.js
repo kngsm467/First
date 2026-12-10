@@ -3,6 +3,7 @@
 import { ApiError, newId, nowIso, parseJson } from './util.js';
 import { config } from './config.js';
 import { audit } from './audit.js';
+import { emit } from './events.js';
 
 export const SCOPES = ['reserve', 'order', 'cancel'];
 
@@ -82,19 +83,27 @@ export function decideMandate(db, user, id, decision, overrides = {}) {
       .run(at, lower('max_amount_per_tx'), lower('daily_limit'), lower('confirm_above'), id);
   }
   audit(db, { actor_type: 'user', actor_id: user.id, mandate_id: id, action: `mandate.${decision}` });
-  return publicMandate(getMandate(db, id));
+  const out = publicMandate(getMandate(db, id));
+  emit(db, m.agent_id, decision === 'deny' ? 'mandate.denied' : 'mandate.approved', out);
+  return out;
 }
 
 export function revokeMandate(db, user, id) {
   const m = getMandate(db, id);
   if (!m || m.user_id !== user.id) throw new ApiError(404, 'mandate_not_found', '위임장을 찾을 수 없습니다.');
+  if (!['requested', 'active'].includes(m.status)) throw new ApiError(409, 'mandate_not_revocable', `이미 ${m.status} 상태입니다.`);
   db.prepare(`UPDATE mandates SET status='revoked', decided_at=? WHERE id=?`).run(nowIso(), id);
   audit(db, { actor_type: 'user', actor_id: user.id, mandate_id: id, action: 'mandate.revoke' });
-  return publicMandate(getMandate(db, id));
+  const out = publicMandate(getMandate(db, id));
+  emit(db, m.agent_id, 'mandate.revoked', out);
+  return out;
 }
 
 export function listMandatesForUser(db, user) {
-  return db.prepare('SELECT * FROM mandates WHERE user_id = ? ORDER BY created_at DESC').all(user.id).map(publicMandate);
+  return db
+    .prepare('SELECT m.*, a.name agent_name, a.operator agent_operator FROM mandates m JOIN agents a ON a.id = m.agent_id WHERE m.user_id = ? ORDER BY m.created_at DESC')
+    .all(user.id)
+    .map((m) => ({ ...publicMandate(m), agent_name: m.agent_name, agent_operator: m.agent_operator }));
 }
 
 /** 최근 24시간 이 위임장으로 묶인 금액(확인 대기 포함 — 쪼개기 우회 방지) */

@@ -4,7 +4,8 @@ import { ApiError, newId, nowIso, parseJson } from './util.js';
 import { config } from './config.js';
 import { audit } from './audit.js';
 import { authorize } from './mandates.js';
-import { assertSlotBookable, getMerchantRow, reservationConfig } from './catalog.js';
+import { assertAccepting, assertSlotBookable, getMerchantRow, reservationConfig } from './catalog.js';
+import { emit } from './events.js';
 import { charge, refund } from './payments.js';
 import { HOLD_MINUTES } from './holds.js';
 
@@ -37,7 +38,14 @@ function finalize(db, r, user) {
     .run(pay?.payment_ref ?? null, fee, nowIso(), r.id);
   db.prepare(`INSERT INTO ledger (merchant_id, agent_id, ref_type, ref_id, gross, fee, kind, created_at) VALUES (?,?,?,?,?,?,'fee',?)`)
     .run(r.merchant_id, r.agent_id, 'reservation', r.id, r.deposit, fee, nowIso());
+  emit(db, r.agent_id, 'reservation.confirmed', publicReservation(getRow(db, r.id)));
   return pay;
+}
+
+/** 최근 180일 이 사용자의 노쇼 횟수(플랫폼 전체) */
+export function noShowCount(db, userId) {
+  const since = new Date(Date.now() - 180 * 86400_000).toISOString();
+  return db.prepare(`SELECT COUNT(*) n FROM reservations WHERE user_id=? AND status='no_show' AND updated_at>=?`).get(userId, since).n;
 }
 
 export function createReservation(db, agent, input) {
@@ -47,10 +55,15 @@ export function createReservation(db, agent, input) {
     throw new ApiError(400, 'missing_fields', 'merchant_id, start_at, party_size 는 필수입니다.');
   }
   const m = getMerchantRow(db, merchant_id);
+  assertAccepting(m);
   const cfg = reservationConfig(m);
   const deposit = (cfg.deposit_per_person ?? 0) * party;
   const { mandate, needsUserConfirmation } = authorize(db, agent, mandate_id, 'reserve', deposit);
   const user = userOf(db, mandate.user_id);
+  const maxNoShows = parseJson(m.policies, {}).reservation?.max_no_shows;
+  if (Number.isInteger(maxNoShows) && noShowCount(db, user.id) >= maxNoShows) {
+    throw new ApiError(403, 'no_show_limit', `최근 노쇼 ${maxNoShows}회 이상인 고객은 이 가게에 AI 예약을 할 수 없습니다.`, '사용자에게 가게에 직접 문의하도록 안내하세요.');
+  }
 
   return tx(db, () => {
     const iso = assertSlotBookable(db, m, cfg, start_at, party);
@@ -118,6 +131,7 @@ export function cancelReservation(db, actor, id, reason) {
         .run(r.merchant_id, r.agent_id, 'reservation', r.id, -r.deposit, -r.platform_fee, nowIso());
     }
     const rf = refund(r.payment_ref, refundAmount);
+    emit(db, r.agent_id, 'reservation.cancelled', { ...publicReservation(getRow(db, id)), cancelled_by: actor.type, refund_amount: refundAmount });
     audit(db, { actor_type: actor.type, actor_id: actor.id, on_behalf_of: r.user_id, mandate_id: r.mandate_id, action: 'reservation.cancel', target: id, detail: { reason, refund: refundAmount, free } });
     return {
       ...publicReservation(getRow(db, id)),
@@ -129,8 +143,27 @@ export function cancelReservation(db, actor, id, reason) {
 }
 
 export function listReservationsForMerchant(db, merchantId, date) {
+  const sel = `SELECT r.*, a.name agent_name FROM reservations r JOIN agents a ON a.id = r.agent_id WHERE r.merchant_id=?`;
   const rows = date
-    ? db.prepare(`SELECT * FROM reservations WHERE merchant_id=? AND substr(start_at,1,10)=? ORDER BY start_at`).all(merchantId, date)
-    : db.prepare(`SELECT * FROM reservations WHERE merchant_id=? ORDER BY start_at DESC LIMIT 200`).all(merchantId);
-  return rows.map((r) => publicReservation(r));
+    ? db.prepare(`${sel} AND substr(r.start_at,1,10)=? ORDER BY r.start_at`).all(merchantId, date)
+    : db.prepare(`${sel} ORDER BY r.start_at DESC LIMIT 200`).all(merchantId);
+  return rows.map((r) => ({ ...publicReservation(r), agent_name: r.agent_name }));
+}
+
+/** 가게가 방문 완료(complete) 또는 노쇼(no_show)로 마감. 예약 시각이 지난 확정 예약만 가능. */
+export function merchantCloseReservation(db, merchant, id, action) {
+  const r = getRow(db, id);
+  if (!r || r.merchant_id !== merchant.id) throw new ApiError(404, 'reservation_not_found', '예약을 찾을 수 없습니다.');
+  if (action === 'cancel') return cancelReservation(db, { type: 'merchant', id: merchant.id }, id, 'merchant_cancel');
+  const status = { complete: 'completed', no_show: 'no_show' }[action];
+  if (!status) throw new ApiError(400, 'invalid_action', 'action 은 complete | no_show | cancel 입니다.');
+  if (r.status !== 'confirmed') throw new ApiError(409, 'invalid_transition', `${r.status} 상태에서는 ${action} 할 수 없습니다.`);
+  if (Date.parse(r.start_at) > Date.now()) throw new ApiError(409, 'too_early', '예약 시각이 지난 뒤에 처리할 수 있습니다.');
+  return tx(db, () => {
+    db.prepare('UPDATE reservations SET status=?, updated_at=? WHERE id=?').run(status, nowIso(), id);
+    audit(db, { actor_type: 'merchant', actor_id: merchant.id, on_behalf_of: r.user_id, mandate_id: r.mandate_id, action: `reservation.${status}`, target: id });
+    const out = publicReservation(getRow(db, id));
+    emit(db, r.agent_id, `reservation.${status}`, out);
+    return out;
+  });
 }

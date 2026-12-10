@@ -20,7 +20,7 @@ export function buildOpenApi(base) {
         agentKey: { type: 'http', scheme: 'bearer', description: '에이전트 API 키. 공개키를 등록한 에이전트는 RFC 9421 서명(ed25519) 필수.' },
       },
       schemas: {
-        Error: { type: 'object', properties: { error: { type: 'object', properties: { code: { type: 'string' }, message: { type: 'string' }, hint: { type: 'string' } } } } },
+        Error: { type: 'object', properties: { error: { type: 'object', properties: { code: { type: 'string' }, message: { type: 'string' }, hint: { type: 'string' }, details: { type: 'object' } } } } },
         OrderInput: {
           type: 'object',
           required: ['merchant_id', 'items', 'fulfillment'],
@@ -64,6 +64,17 @@ export function buildOpenApi(base) {
           requestBody: json({ type: 'object', required: ['name', 'operator'], properties: { name: { type: 'string' }, operator: { type: 'string' }, contact_url: { type: 'string' }, public_key: { type: 'string', description: 'Ed25519 공개키 PEM(선택)' } } }),
           responses: ok(ref('Object'), '201'),
         },
+      },
+      '/v1/availability': {
+        get: {
+          summary: '여러 가게 빈자리 한 번에 찾기',
+          parameters: [p('date', 'query'), p('time', 'query', false), p('party_size', 'query', false, { type: 'integer' }), p('window_minutes', 'query', false, { type: 'integer' }), p('category', 'query', false), p('q', 'query', false)],
+          responses: ok(ref('Object')),
+        },
+      },
+      '/v1/events': { get: { summary: '상태 변경 알림 피드', parameters: [p('after', 'query', false, { type: 'integer' }), p('limit', 'query', false, { type: 'integer' })], responses: ok(ref('Object')) } },
+      '/v1/agents/me/webhook': {
+        put: { summary: '웹훅 등록/해제(url: null)', requestBody: json({ type: 'object', properties: { url: { type: ['string', 'null'] } } }), responses: ok(ref('Object')) },
       },
       '/v1/merchants': { get: { summary: '가맹점 검색', parameters: [p('q', 'query', false), p('category', 'query', false), p('capability', 'query', false)], responses: ok(ref('Object')) } },
       '/v1/merchants/{id}': { get: { summary: '가맹점 상세(정책 포함)', parameters: [p('id')], responses: ok(ref('Object')) } },
