@@ -12,6 +12,7 @@
     <ul id="convList"></ul>
     <div class="side-bottom">
       <button id="openMemory">🧠 공유 메모리 <span id="memCount"></span></button>
+      <button id="openNotebook">📓 Gemini Notebook</button>
       <button id="openSettings">⚙️ 계정 · 설정</button>
     </div>
   </aside>
@@ -55,6 +56,25 @@
       <h2>계정 연결 · 설정</h2>
       <p class="hint">각 서비스의 <b>API 키</b>로 연결합니다. 키는 이 컴퓨터의 <code>data/config.json</code>에만 저장됩니다.</p>
       <div id="providerSettings"></div>
+      <div class="prov-box" style="--c: var(--gemini)">
+        <h3>Google 계정 · Gemini Notebook (구 NotebookLM) <small id="googleStatus"></small></h3>
+        <p class="hint">Gemini Notebook은 API 키가 아니라 <b>Google 로그인(OAuth)</b>으로 연결합니다. 처음 한 번만 아래 순서로 준비하세요.</p>
+        <ol class="hint steps">
+          <li>Gemini Notebook 웹사이트에 내 <b>개인 Google 계정</b>으로 한 번 로그인 (공개 미리보기 단계라 회사·학교 Workspace 계정은 아직 안 됨)</li>
+          <li>console.cloud.google.com 에서 프로젝트를 만들고 <b>Gemini Notebook API</b>(notebook.googleapis.com) 사용 설정</li>
+          <li>API 및 서비스 → OAuth 동의 화면: 외부, <b>테스트 사용자</b>에 내 Gmail 추가</li>
+          <li>사용자 인증 정보 → OAuth 클라이언트 ID 만들기 → 유형 <b>데스크톱 앱</b> → 클라이언트 ID·보안 비밀번호를 아래에 입력</li>
+        </ol>
+        <div class="grid">
+          <label>OAuth 클라이언트 ID <input id="gClientId" autocomplete="off" placeholder="…apps.googleusercontent.com"></label>
+          <label>클라이언트 보안 비밀번호 <input id="gClientSecret" type="password" autocomplete="off"></label>
+        </div>
+        <div class="actions">
+          <button type="button" id="gConnect" class="primary">Google 계정 연결</button>
+          <button type="button" id="gDisconnect">연결 해제</button>
+          <span class="msg" id="gMsg"></span>
+        </div>
+      </div>
       <h3>공통</h3>
       <label>모든 AI 공통 지침 (맞춤 지시)
         <textarea id="globalInstructions" rows="3" placeholder="예: 항상 한국어로, 결론부터 말해줘"></textarea>
@@ -99,6 +119,39 @@
         <button id="importBtn" type="button">가져오기</button>
         <button id="exportBtn" type="button">메모리 내보내기(JSON)</button>
       </details>
+      <menu><button value="cancel">닫기</button></menu>
+    </form>
+  </dialog>
+
+  <!-- Gemini Notebook -->
+  <dialog id="notebookDlg">
+    <form method="dialog">
+      <h2>📓 Gemini Notebook <small>— 구 NotebookLM</small></h2>
+      <p class="hint" id="nbNotice"></p>
+      <div class="row">
+        <select id="nbSelect" style="flex:1"></select>
+        <button type="button" id="nbRefresh">새로고침</button>
+        <button type="button" id="nbCreate">＋ 새 노트북</button>
+      </div>
+      <p class="hint">선택한 노트북이 답변 카드의 <b>📓 저장</b> 버튼이 보내는 곳이 됩니다.</p>
+      <h3>소스 추가</h3>
+      <div class="row">
+        <button type="button" id="nbSendConv" class="primary">현재 대화 전체 보내기</button>
+        <label class="filebtn">📎 파일 올리기 (PDF·문서·오디오 등, 최대 200MB)<input type="file" id="nbFile" hidden></label>
+      </div>
+      <div class="row">
+        <input id="nbUrl" placeholder="웹 페이지 · 유튜브 주소 (https://…)">
+        <button type="button" id="nbAddUrl">주소 추가</button>
+      </div>
+      <details>
+        <summary>텍스트 직접 추가</summary>
+        <input id="nbTextTitle" placeholder="제목" style="width:100%;margin:6px 0">
+        <textarea id="nbText" rows="4" placeholder="노트북에 넣을 내용 (마크다운 가능)"></textarea>
+        <button type="button" id="nbAddText">텍스트 추가</button>
+      </details>
+      <h3>이 노트북의 소스 <small id="nbCount"></small></h3>
+      <ul id="nbSources"></ul>
+      <p class="hint">질문하기·오디오 개요 만들기는 아직 Google API에서 제공하지 않아, Gemini Notebook 웹사이트에서 해당 노트북을 열어 사용하세요.</p>
       <menu><button value="cancel">닫기</button></menu>
     </form>
   </dialog>

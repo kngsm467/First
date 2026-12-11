@@ -133,6 +133,14 @@ function addTurn(turn) {
   const seq = ['relay', 'discussion'].includes(turn.mode);
   el.innerHTML = `<div class="user-msg"></div><div class="turn-meta">${MODE_NAMES[turn.mode] || turn.mode} · ${turn.providers.map((p) => state.labels[p]).join(', ')}${turn.rounds > 1 && turn.mode !== 'single' && turn.mode !== 'parallel' ? ` · ${turn.rounds}라운드` : ''}</div>`;
   el.querySelector('.user-msg').textContent = turn.userMessage;
+  if (turn.id) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = '📓 이 질문 저장';
+    b.title = '이 질문과 모든 AI 답변을 Gemini Notebook 소스로 저장';
+    b.onclick = () => saveToNotebook(b, { type: 'turn', conversationId: state.convId, turnId: turn.id });
+    el.querySelector('.turn-meta').appendChild(b);
+  }
   chat.appendChild(el);
   const groups = {};
   const group = (round, kind) => {
@@ -154,7 +162,7 @@ function addTurn(turn) {
   return {
     el,
     pending(p, round, kind) {
-      const c = card({ provider: p, kind: 'pending', content: '응답 생성 중…' });
+      const c = card({ provider: p, kind: 'pending', content: '응답 생성 중…' }, turn);
       c.classList.add('pending');
       group(round, kind).appendChild(c);
       pending[`${p}:${round}:${kind}`] = c;
@@ -162,7 +170,7 @@ function addTurn(turn) {
     put(m) {
       const phase = m.kind === 'error' ? m.phase || 'answer' : m.kind;
       const key = `${m.provider}:${m.round}:${phase}`;
-      const c = card(m);
+      const c = card(m, turn);
       if (pending[key]) {
         pending[key].replaceWith(c);
         delete pending[key];
@@ -177,18 +185,24 @@ function addTurn(turn) {
   };
 }
 
-function card(m) {
+function card(m, turn) {
   const c = document.createElement('div');
   c.className = `card ${m.provider} ${m.kind || ''}`;
   const name = state.labels[m.provider] + (m.kind === 'synthesis' ? ' · 종합' : '');
   const tok = m.usage && (m.usage.input || m.usage.output) ? `토큰 ${fmt(m.usage.input)}→${fmt(m.usage.output)}` : '';
   const meta = [m.model, m.ms ? `${(m.ms / 1000).toFixed(1)}초` : '', tok].filter(Boolean).join(' · ');
-  c.innerHTML = `<div class="card-head"><b>${esc(name)}</b><span>${esc(meta)}</span>${m.kind === 'pending' ? '' : '<button type="button">복사</button>'}</div><div class="body"></div>`;
+  const tools = m.kind === 'pending' ? '' : `<button type="button" class="copy">복사</button>${m.kind === 'error' ? '' : '<button type="button" class="nb" title="이 답변을 Gemini Notebook 소스로 저장">📓 저장</button>'}`;
+  c.innerHTML = `<div class="card-head"><b>${esc(name)}</b><span>${esc(meta)}</span>${tools}</div><div class="body"></div>`;
   c.querySelector('.body').innerHTML =
     (m.kind === 'error' ? `⚠ ${esc(m.content)}` : md(m.content)) +
     (m.truncated ? '<p class="trunc">⚠ 출력 한도에 걸려 답변이 중간에 잘렸습니다. 설정에서 "최대 출력 토큰"을 늘려 주세요.</p>' : '');
-  const btn = c.querySelector('button');
+  const btn = c.querySelector('.copy');
   if (btn) btn.onclick = () => navigator.clipboard.writeText(m.content).then(() => (btn.textContent = '복사됨'));
+  const nbBtn = c.querySelector('.nb');
+  if (nbBtn) {
+    const q = turn?.userMessage ? ` — ${turn.userMessage.slice(0, 50)}` : '';
+    nbBtn.onclick = () => saveToNotebook(nbBtn, { type: 'text', title: `${name} 답변${q}`, content: turn?.userMessage ? `## 질문\n\n${turn.userMessage}\n\n## ${name} 답변 (${m.model || ''})\n\n${m.content}` : m.content });
+  }
   return c;
 }
 
@@ -303,6 +317,7 @@ function renderSettings() {
         <label>API 키 <input class="k" type="password" autocomplete="off" placeholder="${c.hasKey ? `저장됨 (${esc(c.apiKey)}) — 바꿀 때만 입력` : '키 입력'}"></label>
         <label>모델 <input class="m" list="models-${p}" value="${esc(c.model)}"><datalist id="models-${p}"></datalist></label>
       </div>
+      ${p === 'gemini' ? `<label class="inline"><input type="checkbox" class="ws" ${c.webSearch ? 'checked' : ''}> Google 검색 연동 — 최신 정보를 검색해 답하고 출처 링크를 붙임 (검색 사용량만큼 추가 요금이 나올 수 있음)</label>` : ''}
       <label>${state.labels[p]} 전용 지침 <textarea class="ins" rows="2">${esc(c.instructions || '')}</textarea></label>
       <details><summary>고급: API 주소</summary><input class="b" value="${esc(c.baseUrl)}" style="width:100%"></details>
       <div class="actions">
@@ -344,6 +359,7 @@ function renderSettings() {
     box.appendChild(d);
   }
   $('#globalInstructions').value = state.config.globalInstructions || '';
+  renderGoogle();
   $('#autoMemory').checked = !!state.config.autoMemory;
   $('#maxTokens').value = state.config.maxTokens || 16000;
   $('#memoryProvider').innerHTML = PROVIDERS.map((p) => `<option value="${p}">${state.labels[p]}</option>`).join('');
@@ -352,12 +368,13 @@ function renderSettings() {
 
 async function saveSettings(rerender = true) {
   const providers = {};
-  for (const d of document.querySelectorAll('.prov-box')) {
+  for (const d of document.querySelectorAll('.prov-box[data-p]')) {
     providers[d.dataset.p] = {
       apiKey: d.querySelector('.k').value,
       model: d.querySelector('.m').value,
       baseUrl: d.querySelector('.b').value,
       instructions: d.querySelector('.ins').value,
+      ...(d.querySelector('.ws') ? { webSearch: d.querySelector('.ws').checked } : {}),
     };
   }
   state.config = await api('/api/config', {
@@ -368,6 +385,7 @@ async function saveSettings(rerender = true) {
       autoMemory: $('#autoMemory').checked,
       memoryProvider: $('#memoryProvider').value,
       maxTokens: Number($('#maxTokens').value) || 16000,
+      google: { clientId: $('#gClientId').value, clientSecret: $('#gClientSecret').value },
     },
   });
   for (const d of document.querySelectorAll('.prov-box .k')) d.value = '';
@@ -474,6 +492,177 @@ $('#exportBtn').onclick = async () => {
   a.href = URL.createObjectURL(new Blob([JSON.stringify(mem, null, 2)], { type: 'application/json' }));
   a.download = 'multi-ai-memory.json';
   a.click();
+};
+
+// ---------- Google 계정 · Gemini Notebook ----------
+function renderGoogle() {
+  const g = state.config.google || {};
+  $('#gClientId').value = g.clientId || '';
+  $('#gClientSecret').value = '';
+  $('#gClientSecret').placeholder = g.hasClientSecret ? '저장됨 — 바꿀 때만 입력' : '';
+  $('#googleStatus').textContent = g.connected ? '✅ 연결됨' : '미연결';
+  $('#gDisconnect').style.display = g.connected ? '' : 'none';
+  $('#gConnect').textContent = g.connected ? '다시 연결' : 'Google 계정 연결';
+}
+
+$('#gConnect').onclick = async () => {
+  try {
+    await saveSettings(false);
+    const { url } = await api('/api/google/auth-url');
+    $('#gMsg').textContent = '열린 창에서 Google 로그인을 마쳐 주세요…';
+    if (!window.open(url, 'google-auth', 'width=520,height=680')) location.href = url;
+  } catch (e) {
+    $('#gMsg').textContent = `⚠ ${e.message}`;
+  }
+};
+$('#gDisconnect').onclick = async () => {
+  if (!confirm('Google 계정 연결을 해제할까요?')) return;
+  state.config = await api('/api/google/disconnect', { method: 'POST' });
+  renderGoogle();
+};
+window.addEventListener('message', async (e) => {
+  if (e.origin !== location.origin || e.data?.type !== 'google-auth') return;
+  await loadConfig();
+  if ($('#settingsDlg').open) renderGoogle();
+  $('#gMsg').textContent = e.data.ok ? '✅ 연결되었습니다.' : '⚠ 연결에 실패했습니다.';
+});
+
+const nbState = { id: localStorage.getItem('notebookId') || '' };
+const nbMsg = (t) => ($('#nbNotice').textContent = t);
+
+async function loadNotebooks() {
+  const sel = $('#nbSelect');
+  if (!state.config.google?.connected) {
+    sel.innerHTML = '';
+    nbMsg('⚙️ 계정 · 설정에서 먼저 Google 계정을 연결하세요.');
+    return;
+  }
+  nbMsg('노트북 목록을 불러오는 중…');
+  try {
+    const list = await api('/api/notebook/notebooks');
+    sel.innerHTML = list.length ? list.map((n) => `<option value="${esc(n.id)}">${esc(n.displayName)}</option>`).join('') : '<option value="">(노트북 없음 — 새로 만드세요)</option>';
+    if (list.some((n) => n.id === nbState.id)) sel.value = nbState.id;
+    else setNotebook(list[0]?.id || '');
+    nbMsg('');
+    loadSources();
+  } catch (e) {
+    nbMsg(`⚠ ${e.message}`);
+  }
+}
+
+function setNotebook(id) {
+  nbState.id = id;
+  localStorage.setItem('notebookId', id);
+}
+
+async function loadSources() {
+  const ul = $('#nbSources');
+  ul.innerHTML = '';
+  $('#nbCount').textContent = '';
+  if (!nbState.id) return;
+  try {
+    const src = await api(`/api/notebook/notebooks/${nbState.id}/sources`);
+    const st = { PROCESSING: '처리 중', ACTIVE: '사용 가능', FAILED: '실패' };
+    $('#nbCount').textContent = `(${src.length})`;
+    ul.innerHTML = src.length ? '' : '<li class="hint">아직 소스가 없습니다.</li>';
+    for (const s of src.slice().reverse()) {
+      const li = document.createElement('li');
+      li.innerHTML = `<span></span><small>${st[s.state] || s.state || ''}</small>`;
+      li.querySelector('span').textContent = s.displayName || s.originalUrl || s.name;
+      if (s.state === 'FAILED' && s.error?.message) li.title = s.error.message;
+      ul.appendChild(li);
+    }
+    // 처리 중인 소스가 있으면 잠시 뒤 상태 다시 확인
+    if (src.some((s) => s.state === 'PROCESSING') && $('#notebookDlg').open) setTimeout(() => $('#notebookDlg').open && loadSources(), 4000);
+  } catch (e) {
+    nbMsg(`⚠ ${e.message}`);
+  }
+}
+
+async function addSource(body, label) {
+  if (!nbState.id) return nbMsg('노트북을 먼저 선택하거나 만드세요.');
+  nbMsg(`${label} 보내는 중…`);
+  try {
+    await api(`/api/notebook/notebooks/${nbState.id}/sources`, { method: 'POST', body });
+    nbMsg(`✅ ${label} 추가됨 (Google에서 처리하는 데 잠시 걸릴 수 있음)`);
+    loadSources();
+    return true;
+  } catch (e) {
+    nbMsg(`⚠ ${e.message}`);
+  }
+}
+
+// 답변 카드 · 질문 단위 저장 버튼
+async function saveToNotebook(btn, body) {
+  if (!state.config.google?.connected || !nbState.id) {
+    $('#openNotebook').click();
+    return;
+  }
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '저장 중…';
+  try {
+    await api(`/api/notebook/notebooks/${nbState.id}/sources`, { method: 'POST', body });
+    btn.textContent = '📓 저장됨';
+  } catch (e) {
+    btn.textContent = old;
+    btn.disabled = false;
+    alert(e.message);
+  }
+}
+
+$('#openNotebook').onclick = () => {
+  $('#notebookDlg').showModal();
+  loadNotebooks();
+};
+$('#nbRefresh').onclick = loadNotebooks;
+$('#nbSelect').onchange = () => {
+  setNotebook($('#nbSelect').value);
+  loadSources();
+};
+$('#nbCreate').onclick = async () => {
+  const name = prompt('새 노트북 이름', $('#convTitle').textContent || '새 노트북');
+  if (!name) return;
+  try {
+    const n = await api('/api/notebook/notebooks', { method: 'POST', body: { displayName: name } });
+    setNotebook(n.name.replace(/^notebooks\//, ''));
+    loadNotebooks();
+  } catch (e) {
+    nbMsg(`⚠ ${e.message}`);
+  }
+};
+$('#nbSendConv').onclick = () => {
+  if (!state.convId) return nbMsg('보낼 대화가 없습니다. 대화를 먼저 열어 주세요.');
+  addSource({ type: 'conversation', conversationId: state.convId }, `대화 "${$('#convTitle').textContent}"`);
+};
+$('#nbAddUrl').onclick = async () => {
+  if (await addSource({ type: 'url', url: $('#nbUrl').value.trim() }, '웹 주소')) $('#nbUrl').value = '';
+};
+$('#nbAddText').onclick = async () => {
+  if (await addSource({ type: 'text', title: $('#nbTextTitle').value || '메모', content: $('#nbText').value }, '텍스트')) {
+    $('#nbText').value = '';
+    $('#nbTextTitle').value = '';
+  }
+};
+$('#nbFile').onchange = async () => {
+  const f = $('#nbFile').files[0];
+  $('#nbFile').value = '';
+  if (!f || !nbState.id) return nbMsg(nbState.id ? '' : '노트북을 먼저 선택하세요.');
+  if (f.size > 200 * 1024 * 1024) return nbMsg('⚠ 200MB 이하 파일만 올릴 수 있습니다.');
+  nbMsg(`"${f.name}" 올리는 중…`);
+  try {
+    const res = await fetch(`/api/notebook/notebooks/${nbState.id}/upload`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream', 'x-filename': encodeURIComponent(f.name), 'x-file-type': f.type || 'application/octet-stream' },
+      body: f,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    nbMsg(`✅ "${f.name}" 업로드됨 (처리 중)`);
+    loadSources();
+  } catch (e) {
+    nbMsg(`⚠ ${e.message}`);
+  }
 };
 
 (async () => {

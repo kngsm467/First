@@ -44,7 +44,33 @@ npm start            # 또는 node server.js
 ### 3. 대화 기록
 모든 대화는 `data/conversations/`에 저장되고 왼쪽 목록에서 다시 열 수 있습니다.
 
-### 4. 비용 관리 · 안정성
+### 4. Gemini Notebook (구 NotebookLM) 연동
+Google 공식 **Gemini Notebook API**(공개 미리보기)로 연결합니다. API 키가 아니라 **Google 로그인(OAuth)** 방식입니다.
+
+| 할 수 있는 것 | 방법 |
+|---|---|
+| 노트북 목록 보기 · 새로 만들기 | 📓 Gemini Notebook 창 |
+| AI 답변 하나를 소스로 저장 | 답변 카드의 **📓 저장** |
+| 질문 하나와 모든 AI 답변을 소스로 저장 | 질문 아래 **📓 이 질문 저장** |
+| 대화 전체를 소스로 저장 | 📓 창 → 현재 대화 전체 보내기 |
+| 웹 페이지 · 유튜브 주소 추가 | 📓 창 → 주소 추가 |
+| 파일 올리기 (PDF·문서·오디오 등, 최대 200MB) | 📓 창 → 파일 올리기 |
+| 소스 처리 상태 확인 (처리 중/사용 가능/실패) | 📓 창 소스 목록 |
+
+**처음 한 번 준비 (약 10분)**
+1. Gemini Notebook 웹사이트에 **개인 Google 계정**으로 한 번 로그인 (미리보기 단계라 회사·학교 Workspace 계정은 아직 미지원)
+2. console.cloud.google.com 에서 프로젝트 생성 → **Gemini Notebook API**(`notebook.googleapis.com`) 사용 설정
+3. API 및 서비스 → OAuth 동의 화면 → 외부 → **테스트 사용자**에 내 Gmail 추가
+4. 사용자 인증 정보 → OAuth 클라이언트 ID → 유형 **데스크톱 앱** → 클라이언트 ID·보안 비밀번호를 앱 설정에 입력 → **Google 계정 연결**
+
+**아직 Google API에 없는 것** (Google 로드맵에 "예정"으로만 올라 있음): 노트북에 질문하기, 오디오 개요 등 결과물 만들기, 노트북·소스 삭제, Google Drive 문서를 소스로 추가. 이것들은 Gemini Notebook 웹사이트에서 직접 하세요. API에 추가되면 앱에도 붙일 수 있습니다.
+
+참고: OAuth 앱이 "테스트" 상태면 Google 정책상 7일마다 다시 연결해야 합니다. 만료되면 앱이 알려 줍니다.
+
+### 5. Gemini Google 검색 연동
+설정 → Gemini → **Google 검색 연동**을 켜면 Gemini가 최신 정보를 검색해서 답하고, 답변 아래에 출처 링크를 붙입니다. 검색 사용량만큼 추가 요금이 나올 수 있습니다.
+
+### 6. 비용 관리 · 안정성
 - **중지 버튼**: 응답 생성 중 전송 버튼이 "중지"로 바뀝니다. 누르거나 창을 닫으면 진행 중·남은 AI 호출이 모두 취소되어 요금이 더 나가지 않습니다.
 - **토큰 표시**: 각 답변 카드에 `입력→출력` 토큰 수가 표시됩니다 (Gemini는 생각 토큰 포함).
 - **잘림 경고**: 출력 한도에 걸려 답이 잘리거나 비면 카드에 안내가 뜹니다. 추론형 모델은 생각 토큰도 한도에 포함되므로 기본 한도를 16,000으로 잡았습니다.
@@ -67,6 +93,8 @@ server.js            HTTP 서버 + REST API + 응답 스트리밍(NDJSON)
 lib/providers.js     OpenAI(Chat Completions) · Anthropic(Messages) · Gemini(generateContent) 어댑터
 lib/orchestrator.js  모드 실행, 공유 메모리 주입, AI별 대화 맥락 변환, 메모리 자동 추출
 lib/store.js         설정·메모리·대화 JSON 저장
+lib/google.js        Google 로그인(OAuth+PKCE) · Gemini Notebook API
 public/              화면 (HTML/CSS/JS, 프레임워크 없음)
 test/mock-e2e.js     실제 키 없이 가짜 API 서버로 전체 흐름 검증 (npm test)
+test/google-e2e.js   가짜 Google 서버로 로그인 · 노트북 · 검색 연동 검증
 ```

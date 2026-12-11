@@ -84,6 +84,7 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 dialog h2 { margin-top: 0; }
 dialog h2 small { font-size: 13px; color: var(--muted); font-weight: normal; }
 dialog label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; margin: 6px 0; }
+dialog label.inline { flex-direction: row; align-items: center; gap: 6px; }
 dialog .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 dialog .row label { flex-direction: row; align-items: center; }
 dialog .row > input { flex: 1; }
@@ -94,6 +95,12 @@ dialog textarea { width: 100%; }
 .prov-box h3 { margin: 0 0 6px; font-size: 15px; color: var(--c); display: flex; justify-content: space-between; }
 .prov-box .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
 .prov-box .actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 13px; }
+#nbSources { list-style: none; padding: 0; max-height: 30vh; overflow-y: auto; font-size: 14px; }
+#nbSources li { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+#nbSources li small { color: var(--muted); white-space: nowrap; }
+.filebtn { border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; flex-direction: row !important; margin: 0 !important; }
+.steps { margin: 4px 0 8px; padding-left: 20px; line-height: 1.6; }
+.turn-meta button { font-size: 11px; padding: 1px 8px; margin-left: 6px; }
 #memList { list-style: none; padding: 0; max-height: 40vh; overflow-y: auto; }
 #memList li { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }
 #memList li input[type=text] { flex: 1; }

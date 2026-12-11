@@ -5,6 +5,7 @@ const path = require('node:path');
 const store = require('./lib/store');
 const { PROVIDERS, LABELS, getAdapter } = require('./lib/providers');
 const { MODES, runTurn, importMemoryWithAI } = require('./lib/orchestrator');
+const google = require('./lib/google');
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '127.0.0.1'; // API 키 보호를 위해 기본은 내 컴퓨터에서만 접속
@@ -24,7 +25,10 @@ function guard(req) {
   const origin = req.headers.origin;
   if (origin && origin !== `http://${host}` && origin !== `https://${host}`) return '다른 사이트에서 온 요청은 허용되지 않습니다.';
   if (req.headers['sec-fetch-site'] === 'cross-site') return '다른 사이트에서 온 요청은 허용되지 않습니다.';
-  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && !(req.headers['content-type'] || '').startsWith('application/json'))
+  // application/json · application/octet-stream 은 브라우저가 다른 사이트에서 몰래 보낼 수 없는 형식(사전 확인 필요)
+  const ct = req.headers['content-type'] || '';
+  const isUpload = /\/upload$/.test(new URL(req.url, 'http://x').pathname);
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && !(ct.startsWith('application/json') || (isUpload && ct.startsWith('application/octet-stream'))))
     return 'Content-Type 은 application/json 이어야 합니다.';
   return null;
 }
@@ -34,15 +38,19 @@ function send(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-async function readBody(req) {
+async function readRaw(req, limit) {
   const chunks = [];
   let size = 0;
   for await (const c of req) {
     size += c.length;
-    if (size > 5 * 1024 * 1024) throw Object.assign(new Error('요청이 너무 큽니다.'), { status: 413 });
+    if (size > limit) throw Object.assign(new Error('요청이 너무 큽니다.'), { status: 413 });
     chunks.push(c);
   }
-  const raw = Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks);
+}
+
+async function readBody(req) {
+  const raw = (await readRaw(req, 5 * 1024 * 1024)).toString('utf8');
   return raw ? JSON.parse(raw) : {};
 }
 
@@ -61,7 +69,8 @@ const routes = [];
 const route = (method, pattern, handler) => routes.push({ method, re: new RegExp(`^${pattern}$`), handler });
 
 // ----- 설정 -----
-route('GET', '/api/config', () => ({ ...store.publicConfig(), labels: LABELS, modes: MODES }));
+const configView = () => ({ ...store.publicConfig(), google: google.publicGoogle(), labels: LABELS, modes: MODES });
+route('GET', '/api/config', configView);
 route('POST', '/api/config', ({ body }) => {
   const patch = {};
   for (const k of ['globalInstructions', 'autoMemory', 'memoryProvider', 'maxTokens']) if (k in body) patch[k] = body[k];
@@ -72,6 +81,7 @@ route('POST', '/api/config', ({ body }) => {
       if (!v) continue;
       const out = {};
       for (const k of ['model', 'baseUrl', 'instructions']) if (typeof v[k] === 'string') out[k] = v[k].trim();
+      if (typeof v.webSearch === 'boolean') out.webSearch = v.webSearch;
       // 새 키를 입력한 경우에만 교체 (마스킹 값 "abcd…wxyz" 는 무시), clearKey 로 삭제
       if (v.clearKey) out.apiKey = '';
       else if (typeof v.apiKey === 'string' && v.apiKey.trim() && !v.apiKey.includes('…')) out.apiKey = v.apiKey.trim();
@@ -79,7 +89,13 @@ route('POST', '/api/config', ({ body }) => {
     }
   }
   store.saveConfig(patch);
-  return { ...store.publicConfig(), labels: LABELS, modes: MODES };
+  if (body.google) {
+    const g = {};
+    if (typeof body.google.clientId === 'string') g.clientId = body.google.clientId.trim();
+    if (typeof body.google.clientSecret === 'string' && body.google.clientSecret.trim()) g.clientSecret = body.google.clientSecret.trim();
+    if (Object.keys(g).length) google.saveGoogle(g);
+  }
+  return configView();
 });
 route('GET', '/api/models/(\\w+)', async ({ params }) => {
   const p = params[0];
@@ -113,6 +129,39 @@ route('POST', '/api/memory/import', async ({ body }) => {
   return { added: store.addMemories(lines, `import:${source}`) };
 });
 route('GET', '/api/memory/export', () => store.listMemory());
+
+// ----- Google 계정 · Gemini Notebook(구 NotebookLM) -----
+route('GET', '/api/google/auth-url', ({ req }) => ({ url: google.authUrl(`http://${req.headers.host}/oauth/google/callback`) }));
+route('POST', '/api/google/disconnect', async () => (await google.disconnect(), configView()));
+route('GET', '/api/notebook/notebooks', () => google.listNotebooks());
+route('POST', '/api/notebook/notebooks', ({ body }) => google.createNotebook(body.displayName));
+route('GET', '/api/notebook/notebooks/([\\w-]+)/sources', ({ params }) => google.listSources(params[0]));
+route('POST', '/api/notebook/notebooks/([\\w-]+)/sources', ({ params, body }) => {
+  const id = params[0];
+  if (body.type === 'url') return google.addUrlSource(id, String(body.url || '').trim(), body.title);
+  if (body.type === 'conversation' || body.type === 'turn') {
+    const conv = store.getConversation(String(body.conversationId || ''));
+    if (!conv) throw Object.assign(new Error('대화를 찾을 수 없습니다.'), { status: 404 });
+    const turns = body.type === 'turn' ? conv.turns.filter((t) => t.id === body.turnId) : conv.turns;
+    if (!turns.length) throw Object.assign(new Error('보낼 내용이 없습니다.'), { status: 400 });
+    const title = body.type === 'turn' ? `Q. ${turns[0].userMessage.slice(0, 60)}` : `대화: ${conv.title}`;
+    return google.addTextSource(id, title, conversationMarkdown(conv.title, turns));
+  }
+  return google.addTextSource(id, body.title, String(body.content || ''));
+});
+
+// 대화를 노트북 소스용 마크다운으로 변환 (어느 AI가 무슨 말을 했는지 구분)
+function conversationMarkdown(title, turns) {
+  const out = [`# ${title}`, ''];
+  for (const t of turns) {
+    out.push(`## 질문 (${t.createdAt?.slice(0, 10) || ''} · ${t.mode})`, '', t.userMessage, '');
+    for (const m of t.messages.filter((x) => x.kind !== 'error')) {
+      const who = `${LABELS[m.provider]}${m.kind === 'synthesis' ? ' · 종합 정리' : ''}${t.rounds > 1 && m.kind !== 'synthesis' ? ` · ${m.round}라운드` : ''}`;
+      out.push(`### ${who} (${m.model || ''})`, '', m.content, '');
+    }
+  }
+  return out.join('\n');
+}
 
 // ----- 대화 -----
 route('GET', '/api/conversations', () => store.listConversations());
@@ -168,18 +217,42 @@ async function chat(req, res) {
   }
 }
 
+// Google 로그인 후 돌아오는 주소. state 값(1회용)으로 위조 요청을 막는다.
+async function oauthCallback(req, res, url) {
+  let ok = true;
+  let msg = 'Google 계정이 연결되었습니다. 이 창을 닫고 앱으로 돌아가세요.';
+  try {
+    await google.handleCallback(url.searchParams);
+  } catch (e) {
+    ok = false;
+    msg = String(e.message || e);
+  }
+  const safe = msg.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  res.writeHead(ok ? 200 : 400, { 'content-type': 'text/html; charset=utf-8' });
+  res.end(`<!DOCTYPE html><meta charset="utf-8"><title>Google 연결</title>
+<body style="font-family:sans-serif;padding:40px;text-align:center"><h2>${ok ? '✅' : '⚠'} ${safe}</h2>
+<script>try{window.opener&&window.opener.postMessage({type:'google-auth',ok:${ok}},location.origin)}catch(e){};${ok ? 'setTimeout(()=>window.close(),1500)' : ''}</script></body>`);
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   try {
+    if (url.pathname === '/oauth/google/callback') return await oauthCallback(req, res, url);
     if (!url.pathname.startsWith('/api/')) return serveStatic(req, res);
     const denied = guard(req);
     if (denied) return send(res, 403, { error: denied });
     if (req.method === 'POST' && url.pathname === '/api/chat') return await chat(req, res);
+    const up = req.method === 'POST' && url.pathname.match(/^\/api\/notebook\/notebooks\/([\w-]+)\/upload$/);
+    if (up) {
+      const buf = await readRaw(req, 200 * 1024 * 1024);
+      const filename = decodeURIComponent(req.headers['x-filename'] || 'upload').slice(0, 200);
+      return send(res, 200, await google.uploadSource(up[1], filename, req.headers['x-file-type'], buf));
+    }
     for (const r of routes) {
       const m = r.method === req.method && url.pathname.match(r.re);
       if (!m) continue;
       const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readBody(req) : {};
-      return send(res, 200, await r.handler({ params: m.slice(1), body, query: url.searchParams }));
+      return send(res, 200, await r.handler({ params: m.slice(1), body, query: url.searchParams, req }));
     }
     send(res, 404, { error: 'not found' });
   } catch (e) {
